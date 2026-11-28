@@ -1,6 +1,22 @@
-# Wandee frontend
+# Wandee Bluetooth frontend
 
-Mobile-first trip planning and Wi-Fi relay, with no build step or dependencies. The user-supplied Wandee logo is used unchanged for the header and app identity. MCP, BLE, voice, OCR, and full city-map downloads are outside this version.
+Mobile-first trip planning and Web Bluetooth itinerary transport, with no build step. The current browser app no longer calls the Wi-Fi relay API or uses its pairing tokens. The relay remains in the repository for legacy tests and local static serving.
+
+## Bluetooth connection and APIs
+
+Open the HTTPS GitHub Pages site in Chrome on Android or a supported desktop Chrome/Edge browser. Select Companion, then Connect Bluetooth. The chooser filters for the custom Wandee BLE service. Compatible firmware is required; factory Mosaico firmware and the Agora ASR integration are not assumed to implement this service. See [BLUETOOTH.md](BLUETOOTH.md) for service IDs, framing, acknowledgements, limits, and the real-board validation checklist.
+
+The client checks the device protocol, sends chunked itinerary data, and confirms receipt only on a matching acknowledgement. Cancel, timeout, unsupported-browser and disconnect states preserve local trip data. Standard iPhone Safari cannot use this Web Bluetooth flow. No automatic device access occurs on page load. Live location sharing and voice/audio over BLE are not implemented.
+
+The Companion screen links to the handbook, official firmware tools, Mosaico IDEA development, the MyBot sample, Agora docs/console, and the existing Agora integration. These are external resources, not embedded or automatically configured services. Agora voice still needs a separate internet connection; the BLE client does not supply it. No API secrets are collected in this static site.
+
+Run client and regression checks with:
+
+`node --test companion/bluetooth.test.mjs companion/planning.test.mjs companion/relay.test.mjs`
+
+## Legacy relay reference
+
+The following Wi-Fi contract describes the retained relay and simulator only; it is no longer the browser connection flow.
 
 ## Run
 
