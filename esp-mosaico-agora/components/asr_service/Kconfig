@@ -1,0 +1,13 @@
+menu "ASR Service"
+
+    config ASR_SERVICE_ENABLE_AGORA
+        bool "Enable Agora RTC ASR provider"
+        default n
+        help
+            Compile the Agora RTC transport provider (asr_provider_agora.c) and
+            link the vendored agora_iot_sdk component. When disabled the stock
+            Qwen/DashScope provider is used and no Agora code is built.
+            Requires the Agora IoT SDK static libraries in
+            components/agora_iot_sdk/libs/.
+
+endmenu

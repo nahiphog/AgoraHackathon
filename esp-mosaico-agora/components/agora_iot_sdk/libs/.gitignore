@@ -1,0 +1,3 @@
+# Agora IoT SDK prebuilt libraries are not committed; download them per
+# components/agora_iot_sdk/README.md.
+*.a
