@@ -7,3 +7,6 @@
 .text-button{min-height:44px}.brand{font-size:1.35rem}.icon-button{flex-shrink:0}
 select{appearance:none;padding-right:34px;background-image:linear-gradient(45deg,transparent 50%,#756c60 50%),linear-gradient(135deg,#756c60 50%,transparent 50%);background-position:calc(100% - 19px) 50%,calc(100% - 14px) 50%;background-size:5px 5px;background-repeat:no-repeat}
 @media(max-width:360px){.connection-strip,.connection-strip button{font-size:.75rem}.brand{font-size:1.15rem}.section-heading h2{font-size:1.15rem}}
+/* User-supplied Wandee identity, kept intact. */
+.brand{gap:12px;letter-spacing:-1px}.brand-logo{width:56px;height:60px;object-fit:contain;border-radius:16px;flex-shrink:0}.brand-wordmark{font-size:1.65rem;line-height:1.1}.brand-wordmark small{display:block;font-family:'DM Sans',sans-serif;font-size:.75rem;font-weight:400;letter-spacing:0;color:var(--muted);margin-top:6px}
+@media(max-width:360px){.brand{gap:9px}.brand-logo{width:48px;height:52px}.brand-wordmark{font-size:1.45rem}}

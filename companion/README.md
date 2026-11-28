@@ -1,6 +1,6 @@
-# Travel companion frontend
+# Wandee frontend
 
-Mobile-first trip planning and Wi-Fi relay, with no build step or dependencies. No mascot artwork is used. MCP, BLE, voice, OCR, and full city-map downloads are outside this version.
+Mobile-first trip planning and Wi-Fi relay, with no build step or dependencies. The user-supplied Wandee logo is used unchanged for the header and app identity. MCP, BLE, voice, OCR, and full city-map downloads are outside this version.
 
 ## Run
 

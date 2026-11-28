@@ -1,1 +1,1 @@
-{"name":"Travel companion","short_name":"My trip","start_url":"./","display":"standalone","background_color":"#f7f4ed","theme_color":"#f7f4ed","description":"Plan your trip and sync with your pocket companion."}
+{"name":"Wandee · Your travel companion","short_name":"Wandee","start_url":"./","display":"standalone","background_color":"#f7f4ed","theme_color":"#f7f4ed","description":"Plan your trip and explore with Wandee.","icons":[{"src":"assets/wandee-logo.png","sizes":"301x336","type":"image/png","purpose":"any"}]}
