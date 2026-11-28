@@ -1,6 +1,6 @@
 export const API_URL = 'https://vgptvmgintvwuglszmdw.supabase.co/functions/v1/wandee-api';
 export class WandeeServices {
-  constructor({fetcher=fetch,onChange=()=>{},loadRtc=()=>import('./vendor/agora-rtc-4.24.10.mjs')}={}) {
+  constructor({fetcher=(...args)=>globalThis.fetch(...args),onChange=()=>{},loadRtc=()=>import('./vendor/agora-rtc-4.24.10.mjs')}={}) {
     Object.assign(this,{fetcher,onChange,loadRtc,access:'',health:null,error:'',state:'inactive',muted:false,session:null,client:null,mic:null,messages:[],context:null,generation:0,starting:false,ending:false,timer:null,expiryTimer:null});
   }
   async request(path,body,options={}) {

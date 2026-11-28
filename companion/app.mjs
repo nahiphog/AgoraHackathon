@@ -1,6 +1,6 @@
-import { WandeeServices } from './services.mjs?v=wandee-api-1';
+import { WandeeServices } from './services.mjs?v=wandee-api-2';
 import { WandeeBluetooth, bluetoothSupport } from './bluetooth.mjs?v=wandee-ble-1';
-import { STORAGE_KEY, categories, uid, sampleTrip, validateTrip, dayStops, dateForDay, mapLink, tripProgress, nextAction } from './model.mjs?v=wandee-api-1';
+import { STORAGE_KEY, categories, uid, sampleTrip, validateTrip, dayStops, dateForDay, mapLink, tripProgress, nextAction } from './model.mjs?v=wandee-api-2';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

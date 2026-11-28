@@ -1,5 +1,5 @@
-const CACHE = 'wandee-api-1';
-const FILES = ['./services.mjs?v=wandee-api-1','./','./index.html','./app.css?v=wandee-api-1','./app.mjs?v=wandee-api-1','./model.mjs?v=wandee-api-1','./bluetooth.mjs?v=wandee-ble-1','./manifest.webmanifest?v=wandee-api-1','./assets/wandee-logo.png'];
+const CACHE = 'wandee-api-2';
+const FILES = ['./services.mjs?v=wandee-api-2','./','./index.html','./app.css?v=wandee-api-2','./app.mjs?v=wandee-api-2','./model.mjs?v=wandee-api-2','./bluetooth.mjs?v=wandee-ble-1','./manifest.webmanifest?v=wandee-api-2','./assets/wandee-logo.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES))));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('wandee-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch', event => {
