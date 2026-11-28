@@ -93,3 +93,13 @@ See [companion-api setup](../companion-api/README.md) for deployed routes, requi
 Reverse BLE edits are not supported by wandee-trip-v1. A future negotiated protocol must carry tripId, baseRevision, newRevision and stop patches; accept only matching baseRevision, otherwise ask the user to resolve conflicts without overwriting either plan. Keep send-and-ack until firmware supports that extension. Optional saved_fact (2000 characters) and source (500 characters) travel in itinerary JSON.
 
 This web adaptation does not implement device-only IMU poses, battery telemetry, GSP scenes, FatFS or firmware camera buffers. Real board pairing and receipts require matching firmware.
+
+## Phone-first Wandee release
+
+Open https://nahiphog.github.io/AgoraHackathon/companion/ on your phone. GitHub Pages publishes this static app from `main` at `/companion/`; existing voice and translation API configuration remains separate.
+
+The supplied transparent Wandee poses are in `assets/poses/`. Home rests, Trip walks, editing/connecting/translating thinks, taps/saves/visits/confirmed Bluetooth transfers celebrate, errors react briefly, and inactivity sleeps after 30 seconds. An active unmuted voice session uses the attentive pose; muted sessions rest. No microphone or sensor access is started by a mascot interaction. Happy reuses jumping, right lean mirrors left lean, and inversion rotates idle.
+
+Phone layouts use safe-area insets, 44px or larger action targets, 16px form text, bottom-sheet editing, stacked fields on narrow phones, and five persistent navigation tabs. Pose artwork is cached on demand; the offline shell is versioned so returning visitors receive the new app. Checked at 320px and 390px widths with no horizontal page overflow, including the trip editor, camera, live and companion screens. The full 24-test suite passed; physical-phone camera/Bluetooth/voice permissions still require testing on actual hardware. Standard iPhone Safari does not provide Web Bluetooth; trip planning remains available.
+
+Background cutouts were made with built-in imagegen using the prompt: remove only the white/light-gray background to transparent alpha, preserve the character, pose, expression, bag, highlights, decorations and thought bubbles, and retain the uncropped composition without adding objects or text.

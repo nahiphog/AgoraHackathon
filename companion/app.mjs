@@ -1,3 +1,4 @@
+import { setPose, createMascotController } from './mascot.mjs?v=wandee-mobile-3';
 import { WandeeServices } from './services.mjs?v=wandee-api-2';
 import { WandeeBluetooth, bluetoothSupport } from './bluetooth.mjs?v=wandee-ble-1';
 import { STORAGE_KEY, categories, uid, sampleTrip, validateTrip, dayStops, dateForDay, mapLink, tripProgress, nextAction } from './model.mjs?v=wandee-api-2';
@@ -8,6 +9,10 @@ let savedAt;
 try { savedAt = localStorage.getItem(STORAGE_KEY + '-saved-at'); } catch {}
 let trip;
 try { trip = validateTrip(JSON.parse(localStorage.getItem(STORAGE_KEY))); } catch { trip = sampleTrip(); }
+const mascotState = createMascotController({ onPose: pose => {
+ document.querySelectorAll('[data-mascot], .brand-logo').forEach(image => setPose(image, pose));
+} });
+let lastMascotError = '';
 const ble = new WandeeBluetooth({ onChange: () => render() });
 let currentDay = 1, currentStop = '', busy = false, statusMessage = '', statusError = false;
 const route = () => ({map:'trip',talk:'live',device:'companion'}[location.hash.slice(1)] || (['home','trip','live','camera','companion'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home'));
@@ -22,13 +27,13 @@ async function translatePhoto(){
  if(translating||!photoBlob)return;
  if(!services.access){accessDialog();return;}
  cancelTranslation();const controller=new AbortController();translationAbort=controller;translating=true;translation=null;translationError='';render();
- try{const image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Could not read photo.'));reader.readAsDataURL(photoBlob);});if(controller.signal.aborted)return;const result=await services.translate(image,targetLanguage,AbortSignal.any([controller.signal,AbortSignal.timeout(35000)]));if(!controller.signal.aborted)translation=result;}
+ try{const image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Could not read photo.'));reader.readAsDataURL(photoBlob);});if(controller.signal.aborted)return;const result=await services.translate(image,targetLanguage,AbortSignal.any([controller.signal,AbortSignal.timeout(35000)]));if(!controller.signal.aborted){translation=result;mascotState.react(result.readable?'happy':'surprised');}}
  catch(error){if(!controller.signal.aborted)translationError=error.message;}
  finally{if(translationAbort===controller){translating=false;translationAbort=null;render();}}
 }
 function renderTranslation(){return '<section class="panel"><h2>Sign translation</h2><p class="pill">'+escape(services.label('translation'))+'</p><label for="target-language">Translate into</label><select id="target-language" '+(translating?'disabled':'')+'>'+['English','Malay','Chinese','Japanese','Korean','Thai','Spanish','French'].map(lang=>'<option '+(lang===targetLanguage?'selected':'')+'>'+lang+'</option>').join('')+'</select><p>Translate sends only this captured photo to OpenAI through our server. No continuous upload.</p><button class="primary" data-action="translate" '+(!photoBlob||translating||!services.health?.translation?.configured?'disabled':'')+'>'+(translating?'Translating…':'Translate captured sign')+'</button>'+(translating?'<button class="text-button" data-action="cancel-translation">Cancel</button>':'')+'<p role="status" class="status-text error">'+escape(translationError)+'</p>'+(translation?translation.readable?'<h3>Original · '+escape(translation.sourceLanguage)+'</h3><p class="preserve-lines">'+escape(translation.originalText)+'</p><h3>'+escape(translation.targetLanguage)+'</h3><p class="preserve-lines">'+escape(translation.translatedText)+'</p><p class="helper">'+escape(translation.source)+' · AI translation; check important signs.</p>':'<p>No readable text found. Retake a closer, sharper photo.</p>':'<p class="helper">'+(photoBlob?'Your photo is ready.':'Capture one photo to begin.')+'</p>')+'<button class="text-button" data-action="settings">Service setup</button></section>';}
 
-const mascot = () => '<img class="mascot" src="assets/wandee-logo.png" alt="Wandee, your little travel companion" width="164" height="183">';
+const mascot = () => '<button type="button" class="mascot-pat" data-action="pat" aria-label="Pat Wandee"><img class="mascot" data-mascot src="assets/poses/idle.png?v=transparent-2" alt="Wandee — idle" width="185" height="206"></button>';
 const selectedStop = () => trip.stops.find(s=>s.id===currentStop) || nextAction(trip,currentDay).stop || dayStops(trip,currentDay)[0];
 const savedFact = stop => stop?.saved_fact ? '<blockquote class="saved-fact">'+escape(stop.saved_fact)+'</blockquote><p class="helper">Source: '+escape(stop.source || 'Not supplied — personal saved note')+'</p>' : '<p class="helper">No saved facts for this stop yet. Add a fact and its source in Edit stop.</p>';
 const localStatus = () => '<p class="helper">'+(savedAt?'Saved in this browser · '+escape(new Date(savedAt).toLocaleString()):'Not yet saved in this browser')+'<br>'+(ble.receipt?.revision===trip.revision?'Device acknowledged this revision.':'Device receipt pending for this revision.')+' '+(offlineReady?'App available for offline reopening.':'Offline app cache not confirmed yet.')+'</p>';
@@ -114,6 +119,13 @@ function renderDevice() {
   ${link('https://github.com/AgoraIO-Conversational-AI/agent-samples','Voice agent samples','Handbook starter repository')}
   </details></details><section class="panel"><h3>Keep a copy of your plan</h3><p>Trip editing and export work without a device. A new itinerary replaces the device’s active trip only after it validates and stores the transfer.</p><button class="secondary" data-action="export">Export itinerary</button></section>`;
 }
+function updateMascot() {
+ const error = statusError ? statusMessage : tab==='live' ? services.error : tab==='camera' ? (cameraError || translationError) : '';
+ if(error && error !== lastMascotError) mascotState.react('surprised');
+ lastMascotError = error;
+ mascotState.setContext({tab, busy: busy || translating || services.starting || services.ending || services.state==='reconnecting', connecting: ble.connecting,
+ editing: $('#editor').open, voiceActive: !!services.session, muted: services.muted});
+}
 function render() {
   const focused=document.activeElement?.closest?.('#main [data-action]');
   const focusAction=focused?.dataset.action, focusId=focused?.dataset.id;
@@ -121,21 +133,23 @@ function render() {
   if(tab==='camera' && cameraStream && $('#camera-preview')) $('#camera-preview').srcObject=cameraStream;
   if(focusAction){const replacement=[...document.querySelectorAll('#main [data-action]')].find(button=>button.dataset.action===focusAction&&button.dataset.id===focusId);replacement?.focus({preventScroll:true});}
   document.querySelectorAll('.bottom-nav button').forEach(button => { if(button.dataset.tab===tab) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current'); });
+  updateMascot();
   $('#connection-summary').textContent = (navigator.onLine?'':'Offline · ') + (ble.connected ? 'Companion connected · Bluetooth' : ble.connecting ? 'Connecting Bluetooth…' : 'Bluetooth · disconnected');
 }
 function openDialog(title, fields, onSubmit) {
   $('#dialog-title').textContent = title; $('#editor-form').innerHTML = fields + '<p id="form-error" class="status-text error" role="alert"></p>';
-  $('#editor-form').onsubmit = async event => { event.preventDefault(); $('#form-error').textContent=''; try { await onSubmit(new FormData(event.target)); } catch(error) { $('#form-error').textContent=error.message; } };
+  $('#editor-form').onsubmit = async event => { event.preventDefault(); $('#form-error').textContent=''; try { await onSubmit(new FormData(event.target)); } catch(error) { $('#form-error').textContent=error.message;mascotState.react('surprised'); } };
   if (!$('#editor').open) $('#editor').showModal();
+  updateMascot();
 }
-function closeDialog() { $('#editor').close(); }
+function closeDialog() { $('#editor').close(); updateMascot(); }
 function editTrip(fresh = false) {
   const date = new Date(); const localDate = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
   openDialog(fresh?'Where shall we go?':'Your trip details', `<label for="destination">Destination</label><input id="destination" name="destination" maxlength="120" required value="${fresh?'':escape(trip.destination)}" placeholder="e.g. Shanghai"><label for="country">Country or region</label><input id="country" name="country" maxlength="100" value="${fresh?'':escape(trip.country)}" placeholder="e.g. China"><div class="field-row"><div><label for="start">Start date</label><input id="start" name="start" type="date" required value="${fresh?localDate:trip.startDate}"></div><div><label for="days">Days</label><input id="days" name="days" type="number" min="1" max="30" required value="${fresh?3:trip.days}"></div></div>${fresh?'<p class="notice">This replaces the trip on this phone. Export your current trip first if you want to keep it. Your companion changes only after you sync.</p>':''}<button class="primary" type="submit">${fresh?'Create trip':'Save trip'}</button>`, data => {
     const days = Number(data.get('days'));
     if (!fresh && trip.stops.some(s=>s.day>days)) throw new Error('Move or remove stops outside the new trip length first.');
     mutate(next=>{next.destination = data.get('destination').trim(); next.country = data.get('country').trim(); next.startDate=data.get('start'); next.days=days; if(fresh){next.id=uid();next.stops=[];} });
-    currentDay=1; currentStop=''; closeDialog(); render(); toast('Trip saved on this phone.');
+    currentDay=1; currentStop=''; closeDialog(); render(); mascotState.react('happy');toast('Trip saved on this phone.');
   });
 }
 function editStop(id) {
@@ -143,7 +157,7 @@ function editStop(id) {
   const stop = existing || {name:'',address:'',notes:'',day:currentDay,time:'09:00',category:'Explore',lat:null,lng:null};
   openDialog(existing?'A little change of plans':'Add a place to your day', `<label for="name">Stop name</label><input id="name" name="name" required maxlength="160" value="${escape(stop.name)}" placeholder="e.g. A walk along the Bund"><label for="address">Address or place name for Maps</label><input id="address" name="address" maxlength="300" value="${escape(stop.address)}" placeholder="The Bund, Shanghai"><div class="field-row"><div><label for="day">Day</label><select id="day" name="day">${Array.from({length:trip.days},(_,i)=>`<option value="${i+1}" ${i+1===stop.day?'selected':''}>Day ${i+1}</option>`).join('')}</select></div><div><label for="time">Time</label><input id="time" name="time" type="time" required value="${stop.time}"></div></div><label for="category">Kind of stop</label><select id="category" name="category">${categories.map(c=>`<option ${c===stop.category?'selected':''}>${c}</option>`).join('')}</select><label for="notes">A note for your companion</label><textarea id="notes" name="notes" maxlength="1000" placeholder="Anything you’d like to remember?">${escape(stop.notes)}</textarea><label for="saved-fact">Saved fact (optional)</label><textarea id="saved-fact" name="saved_fact" maxlength="2000">${escape(stop.saved_fact || '')}</textarea><label for="fact-source">Fact source (optional)</label><input id="fact-source" name="source" maxlength="500" value="${escape(stop.source || '')}" placeholder="Source title or URL"><details style="margin-top:20px"><summary>Map pin coordinates (optional)</summary><p class="helper">Use WGS84 latitude and longitude. Without a pin, you can still open the address in Apple Maps.</p><div class="field-row"><div><label for="lat">Latitude</label><input id="lat" name="lat" type="number" step="any" min="-90" max="90" value="${stop.lat??''}"></div><div><label for="lng">Longitude</label><input id="lng" name="lng" type="number" step="any" min="-180" max="180" value="${stop.lng??''}"></div></div></details><button class="primary" type="submit">Save stop</button>${existing?`<button type="button" class="danger" data-action="delete-stop" data-id="${escape(id)}">Remove this stop</button>`:''}`,data=>{
     const updated = {saved_fact:data.get('saved_fact').trim(),source:data.get('source').trim(),id:existing?.id || uid(),done:existing?.done || false,name:data.get('name').trim(),address:data.get('address').trim(),notes:data.get('notes').trim(),day:Number(data.get('day')),time:data.get('time'),category:data.get('category'),lat:data.get('lat')===''?null:Number(data.get('lat')),lng:data.get('lng')===''?null:Number(data.get('lng'))};
-    mutate(next=>{const index=next.stops.findIndex(s=>s.id===id); if(index>=0) next.stops[index]=updated;else next.stops.push(updated);}); currentDay=updated.day; currentStop=updated.id; closeDialog();render();toast('Stop saved. Sync when you’re ready.');
+    mutate(next=>{const index=next.stops.findIndex(s=>s.id===id); if(index>=0) next.stops[index]=updated;else next.stops.push(updated);}); currentDay=updated.day; currentStop=updated.id; closeDialog();render();mascotState.react('happy');toast('Stop saved. Sync when you’re ready.');
   });
 }
 function settings() {
@@ -155,7 +169,7 @@ async function connectBluetooth() {
   const unsupported = bluetoothSupport();
   if (unsupported) { message(unsupported, true); return; }
   statusMessage=''; statusError=false;
-  try { await ble.connect(); message('Bluetooth connected. You can now send your itinerary.'); }
+  try { await ble.connect(); message('Bluetooth connected. You can now send your itinerary.');mascotState.react('happy'); }
   catch(error) { message(error.message || 'Could not connect over Bluetooth.', true); }
 }
 async function sync() {
@@ -163,7 +177,7 @@ async function sync() {
   if (!ble.connected) { settings(); return; }
   const payload = structuredClone(trip); validateTrip(payload);
   busy=true; statusMessage='Sending over Bluetooth. Waiting for the device receipt.'; statusError=false; render();
-  try { await ble.sendTrip(payload); message(payload.revision === trip.revision ? 'Your companion acknowledged this itinerary.' : 'The device received the earlier revision. Send your latest edits when ready.'); }
+  try { await ble.sendTrip(payload);mascotState.react('happy'); message(payload.revision === trip.revision ? 'Your companion acknowledged this itinerary.' : 'The device received the earlier revision. Send your latest edits when ready.'); }
   catch(error) { message(error.message || 'Bluetooth transfer failed. No receipt confirmed.', true); }
   finally { busy=false; render(); }
 }
@@ -171,6 +185,7 @@ document.addEventListener('click', event=>{
   const button=event.target.closest('[data-action]');if(!button)return;
   const {action,id}=button.dataset;
   try {
+    if(action==='pat'){mascotState.react('happy');return;}
     if(action==='access'){accessDialog();return;}
     if(action==='clear-access'){void services.end();services.access='';render();return;}
     if(action==='check-services'){void services.check();return;}
@@ -193,7 +208,7 @@ document.addEventListener('click', event=>{
     if(action==='new-trip')editTrip(true);
     if(action==='add-stop')editStop();
     if(action==='edit-stop')editStop(id);
-    if(action==='done'){mutate(next=>{const s=next.stops.find(s=>s.id===id);s.done=!s.done;});toast('Visit updated on this phone. Sync when you’re ready.');}
+    if(action==='done'){mutate(next=>{const s=next.stops.find(s=>s.id===id);s.done=!s.done;});if(trip.stops.find(s=>s.id===id)?.done)mascotState.react('happy');toast('Visit updated on this phone. Sync when you’re ready.');}
     if(action==='delete-stop'){mutate(next=>{next.stops=next.stops.filter(s=>s.id!==id);});closeDialog();toast('Stop removed.');}
     if(action==='settings')settings();
     if(action==='connect')void connectBluetooth();
@@ -211,3 +226,10 @@ window.addEventListener('pagehide',()=>{void services.end('',true);stopCamera();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.mjs').then(()=>navigator.serviceWorker.ready).then(()=>{offlineReady=true;render();}).catch(()=>{});
 
 void services.check();
+
+$('#editor').addEventListener('close', updateMascot);
+document.querySelector('.brand-logo').addEventListener('click', () => mascotState.react('happy'));
+for(const type of ['pointerdown','keydown','input','scroll']) document.addEventListener(type, () => mascotState.activity(), {passive:true,capture:true});
+document.addEventListener('visibilitychange', () => {if(!document.hidden)mascotState.activity();});
+window.addEventListener('offline', () => mascotState.react('surprised'));
+mascotState.activity();
