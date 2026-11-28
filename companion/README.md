@@ -18,6 +18,14 @@ This is a local hackathon relay. LAN HTTP is unencrypted: use only on a trusted 
 
 The public assets can also be served at `/companion/` by the existing static site, but that does **not** deploy the relay. A public HTTPS frontend must use an HTTPS relay. A plain private LAN HTTP relay is not reachable from an HTTPS frontend through this setup.
 
+## Trip planning display
+
+My trip shows overall visited-stop progress, a daily itinerary with per-day counts, and the selected day's first unvisited stop in time order. Next action offers directions and Mark visited; Undo visit remains available in the itinerary. Empty days invite a new stop, and completed days show a completion message. Selection uses planned order rather than the phone clock or live routing estimates.
+
+Visit changes use the existing local-save and revision flow. Sync remains manual, and trip progress is independent of device receipt. No API or device payload fields have changed.
+
+Run planning and relay checks with `node --test companion/planning.test.mjs companion/relay.test.mjs`.
+
 ## Maps and location
 
 The Explore screen embeds an OpenStreetMap map for the selected stop's WGS84 coordinates. Stops without coordinates open their place name/address in Apple Maps. Walking directions are provided by Apple Maps, not calculated by this frontend. Map loading requires internet. The app still provides the directions link if the embedded map is unavailable. Sample coordinates are approximate demonstration pins, not verified entrances.

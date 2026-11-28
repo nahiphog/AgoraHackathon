@@ -10,3 +10,13 @@ select{appearance:none;padding-right:34px;background-image:linear-gradient(45deg
 /* User-supplied Wandee identity, kept intact. */
 .brand{gap:12px;letter-spacing:-1px}.brand-logo{width:56px;height:60px;object-fit:contain;border-radius:16px;flex-shrink:0}.brand-wordmark{font-size:1.65rem;line-height:1.1}.brand-wordmark small{display:block;font-family:'DM Sans',sans-serif;font-size:.75rem;font-weight:400;letter-spacing:0;color:var(--muted);margin-top:6px}
 @media(max-width:360px){.brand{gap:9px}.brand-logo{width:48px;height:52px}.brand-wordmark{font-size:1.45rem}}
+
+/* Trip planning: progress and the selected day's next stop. */
+.trip-progress{padding:20px;border:1px solid var(--line);border-radius:20px;background:var(--card)}
+.progress-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}.progress-heading h2{font-size:1.1rem}.progress-heading strong{font-size:1.4rem;color:var(--teal)}
+.trip-progress progress{display:block;width:100%;height:10px;margin:16px 0 12px;border:0;border-radius:10px;overflow:hidden;background:var(--line);accent-color:var(--teal)}
+.trip-progress progress::-webkit-progress-bar{background:var(--line)}.trip-progress progress::-webkit-progress-value{background:var(--teal)}.trip-progress progress::-moz-progress-bar{background:var(--teal)}
+.trip-progress p,.day-summary p{font-size:.875rem;color:var(--muted)}
+.next-action{background:var(--teal-light);border:1px solid #cbd6ca;border-radius:22px;padding:22px;margin:12px 0 24px;overflow-wrap:anywhere}.next-action .eyebrow{font-size:.875rem;color:var(--teal);letter-spacing:1px}.next-action h2{line-height:1.4}.next-action p:not(.eyebrow){margin-top:9px}.next-action .next-time{font-weight:600;color:var(--teal)}.next-action .helper{font-size:.875rem}.next-buttons{display:flex;gap:12px;margin-top:18px}.next-buttons>*{flex:1}.next-action>.secondary{margin-top:18px}.next-action .secondary{border-color:#a7b8aa}
+.day-summary{margin:0 0 15px}.day-summary h3{margin-bottom:5px}.day-selector small{font-size:.8125rem}.stop-card>div:last-child{min-width:0}
+@media(max-width:420px){.next-buttons{flex-direction:column}.next-action{padding:18px}.progress-heading{align-items:flex-start}}

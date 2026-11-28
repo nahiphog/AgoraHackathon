@@ -32,6 +32,18 @@ export function validateTrip(trip) {
   return trip;
 }
 export function dayStops(trip, day) { return trip.stops.filter(s => s.day === day).sort((a,b) => a.time.localeCompare(b.time)); }
+export function tripProgress(trip, day = null) {
+  const stops = day === null ? trip.stops : dayStops(trip, day);
+  const total = stops.length, visited = stops.filter(stop => stop.done).length;
+  return { total, visited, remaining: total - visited, percent: total ? Math.round(visited / total * 100) : 0 };
+}
+// Use the traveller's selected day, not the phone clock: trips have no timezone yet.
+export function nextAction(trip, day) {
+  const stops = dayStops(trip, day);
+  const stop = stops.find(stop => !stop.done);
+  if (stop) return { kind: 'visit', stop };
+  return { kind: stops.length ? 'complete' : 'empty', stop: null };
+}
 export function dateForDay(trip, day) { const date = new Date(trip.startDate + 'T12:00:00'); date.setDate(date.getDate() + day - 1); return date; }
 export function mapLink(stop, destination, directions = false) {
   const url = new URL('https://maps.apple.com/');
