@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#111c2e">
   <meta name="description" content="30 Physical AI hackathon ideas across Social Impact, Best Innovation and Best Human-AI Experience. A shared discussion board for our team.">
   <title>Physical AI / Team Idea Board</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
   <script src="ideas.js" defer></script>
-  <script src="poll.js?v=2" defer></script>
-  <script src="travel.js?v=1" defer></script>
+  <script src="poll.js?v=3" defer></script>
+  <script src="travel.js?v=2" defer></script>
 </head>
 <body>
   <header class="masthead"><a class="brand" href="#">PHYSICAL AI <span>/ IDEA BOARD</span></a><a href="#travel">Travel idea</a><a href="#brief">Event brief</a><a href="https://github.com/nahiphog/AgoraHackathon">GitHub</a></header>
@@ -28,7 +28,7 @@
         <p>Initial suggestion: landmark discovery as the centrepiece, with ETA as a supporting feature. These are starting points for discussion, not a team decision.</p>
       </details>
       <h3>Help shape the idea</h3><p>Answer as many questions as you can. Short answers are welcome (up to 400 characters each). Starting suggestions are provided as prompts, not preselected answers.</p>
-      <form id="travel-form"><div id="travel-questions"></div><p id="travel-feedback" role="alert"></p>
+      <form id="travel-form"><label for="travel-name"><strong>Your name</strong></label><select id="travel-name" name="participant" required><option value="" disabled selected>Select your name</option><option>Arthur</option><option>Jun Siang</option><option>Javier</option><option>Goh</option></select><div id="travel-questions"></div><p id="travel-feedback" role="alert"></p>
         <p class="poll-hint">Responses are public and linked to your GitHub account. Continue to GitHub, sign in if needed, review your answers, then click <strong>Create</strong> to submit. Answers are not saved until you submit on GitHub; edit your existing response if they change.</p>
         <div class="poll-actions"><button class="primary" type="submit">Continue to GitHub with my answers</button><a href="https://github.com/nahiphog/AgoraHackathon/issues?q=is%3Aissue%20in%3Atitle%20%22%5BTravel%20companion%5D%22">View teammate answers</a><a href="#travel">Link to these questions</a></div>
       </form><noscript><p>Enable JavaScript to answer the seven questions, or read them in the <a href="https://github.com/nahiphog/AgoraHackathon/blob/main/TRAVEL.md">travel discussion document</a>.</p></noscript>
@@ -36,7 +36,7 @@
     <section id="poll" class="poll" aria-labelledby="poll-title">
       <p class="eyebrow">TEAM IDEA POLL</p><h2 id="poll-title">Which idea do you want to build?</h2>
       <p>Pick <strong>one of the 30 ideas</strong> below, grouped by track for easy browsing. Or choose Other to propose your own idea. You can select only one option across all groups.</p>
-      <form id="idea-poll">
+      <form id="idea-poll"><label for="poll-name"><strong>Your name</strong></label><select id="poll-name" name="participant" required><option value="" disabled selected>Select your name</option><option>Arthur</option><option>Jun Siang</option><option>Javier</option><option>Goh</option></select>
         <div id="poll-choices"></div>
         <fieldset><legend>Your own idea</legend><div class="poll-options"><label><input type="radio" name="idea" value="Other" required><span><strong>Other — propose an idea</strong><small>Suggest something beyond the 30 listed ideas.</small></span></label></div></fieldset>
         <div id="other-idea-field" hidden><label for="other-idea">What idea would you like to build?</label><input id="other-idea" name="other" maxlength="120" placeholder="Name your proposed idea" disabled><p class="poll-hint">Use the comment below to describe it and suggest which official track it could fit.</p></div>

@@ -8,12 +8,13 @@ const travelQuestions = [
   { title: 'What would make this especially valuable to the traveller?', hint: 'Multilingual conversation, step-free routes, avoiding stairs, low-connectivity operation, or learning about places without repeatedly using a phone?', placeholder: 'The most important benefit is…' }
 ];
 
-function travelResponseUrl(answers) {
+function travelResponseUrl(answers, participant) {
+  if (!['Arthur', 'Jun Siang', 'Javier', 'Goh'].includes(participant)) throw new Error('Select your name.');
   if (!Array.isArray(answers) || answers.length !== travelQuestions.length || answers.some(answer => typeof answer !== 'string')) throw new Error('Provide seven answer fields.');
   if (!answers.some(answer => answer.trim())) throw new Error('Answer at least one question.');
-  const body = travelQuestions.map((question, index) => '## ' + (index + 1) + '. ' + question.title + '\n\n' + (answers[index].trim() || 'Not answered yet.')).join('\n\n') + '\n\n---\nTravel companion discussion: https://nahiphog.github.io/AgoraHackathon/#travel\nPlease edit this response if your answers change.';
+  const body = '## Submitted by\n\n' + participant + '\n\n' + travelQuestions.map((question, index) => '## ' + (index + 1) + '. ' + question.title + '\n\n' + (answers[index].trim() || 'Not answered yet.')).join('\n\n') + '\n\n---\nTravel companion discussion: https://nahiphog.github.io/AgoraHackathon/#travel\nPlease edit this response if your answers change.';
   const url = new URL('https://github.com/nahiphog/AgoraHackathon/issues/new');
-  url.searchParams.set('title', '[Travel companion] My answers');
+  url.searchParams.set('title', '[Travel companion] ' + participant + ' — My answers');
   url.searchParams.set('body', body);
   return url.href;
 }
@@ -35,7 +36,7 @@ if (typeof document !== 'undefined') {
     const message = document.querySelector('#travel-feedback');
     if (!answers.some(answer => answer.trim())) { message.textContent = 'Please answer at least one question before continuing.'; return; }
     message.textContent = '';
-    location.assign(travelResponseUrl(answers));
+    location.assign(travelResponseUrl(answers, data.get('participant')));
   });
 }
 if (typeof module !== 'undefined') module.exports = { travelQuestions, travelResponseUrl };
