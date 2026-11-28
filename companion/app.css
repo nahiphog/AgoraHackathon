@@ -20,3 +20,6 @@ select{appearance:none;padding-right:34px;background-image:linear-gradient(45deg
 .next-action{background:var(--teal-light);border:1px solid #cbd6ca;border-radius:22px;padding:22px;margin:12px 0 24px;overflow-wrap:anywhere}.next-action .eyebrow{font-size:.875rem;color:var(--teal);letter-spacing:1px}.next-action h2{line-height:1.4}.next-action p:not(.eyebrow){margin-top:9px}.next-action .next-time{font-weight:600;color:var(--teal)}.next-action .helper{font-size:.875rem}.next-buttons{display:flex;gap:12px;margin-top:18px}.next-buttons>*{flex:1}.next-action>.secondary{margin-top:18px}.next-action .secondary{border-color:#a7b8aa}
 .day-summary{margin:0 0 15px}.day-summary h3{margin-bottom:5px}.day-selector small{font-size:.8125rem}.stop-card>div:last-child{min-width:0}
 @media(max-width:420px){.next-buttons{flex-direction:column}.next-action{padding:18px}.progress-heading{align-items:flex-start}}
+
+/* Hardware setup stays readable on narrow screens. */
+.device-setup ol{padding-left:22px;margin:18px 0}.device-setup li{padding-left:6px;margin-bottom:20px;line-height:1.5}.device-setup li p{margin:6px 0 0}.device-setup code{overflow-wrap:anywhere;font-size:.875rem}.device-setup .notice{font-size:.875rem}
