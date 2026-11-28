@@ -65,7 +65,7 @@ export function createRelay({ pairingCode = String(randomInt(100000,1000000)), d
       return;
     }
     if(!['GET','HEAD'].includes(req.method)){res.writeHead(405);res.end();return;}
-    const publicFiles=new Set(['/','/index.html','/app.css','/app.mjs','/model.mjs','/bluetooth.mjs','/manifest.webmanifest','/assets/wandee-logo.png']);
+    const publicFiles=new Set(['/','/index.html','/app.css','/app.mjs','/model.mjs','/bluetooth.mjs','/sw.mjs','/manifest.webmanifest','/assets/wandee-logo.png']);
     if(!publicFiles.has(url.pathname)){res.writeHead(404);res.end('Not found');return;}
     const file=url.pathname==='/'?'index.html':url.pathname.slice(1);
     try{const content=await readFile(resolve(root,file));const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json','.png':'image/png'};res.writeHead(200,{'Content-Type':mime[extname(file)],'Cache-Control':'no-cache'});res.end(req.method==='HEAD'?undefined:content);}catch{res.writeHead(404);res.end('Not found');}

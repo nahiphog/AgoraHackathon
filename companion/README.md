@@ -79,3 +79,17 @@ node --test companion/relay.test.mjs
 ```
 
 Checks cover authorization, queue vs. device receipt, stale acknowledgements, trip validation, and one-destination replacement.
+
+## Five-screen web experience
+
+Home opens the selected day's next stop. Trip holds the timeline and stop details with optional saved_fact and source text. Live carries the selected stop and displays saved facts; it remains inactive until a server integration exists. Camera supports local single-photo capture, download and retake; Translate is unavailable and uploads nothing. Companion separates BLE status, local save time, device receipts and unavailable Agora voice. Old #device, #talk and #map links remain usable.
+
+The service worker caches only the application shell after the first successful visit. Trips and facts remain in localStorage; map tiles and external fonts are not cached. Browser storage may be cleared; export important trips. Bluetooth receipts remain page-session scoped and are never inferred from local saves or internet connectivity.
+
+### Future integration contract (not implemented)
+
+Voice create accepts {tripId, stopId, revision}; server returns an expiring session with authenticated Agora access. Session events must drive listening/thinking/speaking/error/ended states; mute and end must act on that session. Responses include text and source. Never embed signing secrets in this static site. Translation accepts one deliberately captured JPEG and returns {originalText, translatedText, sourceLanguage, targetLanguage}. Neither endpoint exists, so no requests are issued.
+
+Reverse BLE edits are not supported by wandee-trip-v1. A future negotiated protocol must carry tripId, baseRevision, newRevision and stop patches; accept only matching baseRevision, otherwise ask the user to resolve conflicts without overwriting either plan. Keep send-and-ack until firmware supports that extension. Optional saved_fact (2000 characters) and source (500 characters) travel in itinerary JSON.
+
+This web adaptation does not implement device-only IMU poses, battery telemetry, GSP scenes, FatFS or firmware camera buffers. Real board pairing and receipts require matching firmware.

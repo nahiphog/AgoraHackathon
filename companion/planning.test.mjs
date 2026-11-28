@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sampleTrip, nextAction, tripProgress, syncState } from './model.mjs';
+import { sampleTrip, validateTrip, nextAction, tripProgress, syncState } from './model.mjs';
 
 test('next action uses selected day and planned time without changing the trip', () => {
   const trip = sampleTrip();
@@ -33,4 +33,17 @@ test('empty and fully visited trips have explicit states independent of sync rec
   trip.stops = [];
   assert.deepEqual(tripProgress(trip), { total: 0, visited: 0, remaining: 0, percent: 0 });
   assert.equal(nextAction(trip, 1).kind, 'empty');
+});
+
+// Optional facts preserve existing itineraries and travel with the revision.
+test('saved facts are optional, bounded text and survive validation', () => {
+ const trip = sampleTrip();
+ assert.equal(validateTrip(trip),trip);
+ trip.stops[0].saved_fact='A personal research note';
+ trip.stops[0].source='Museum guide';
+ assert.equal(validateTrip(trip).stops[0].source,'Museum guide');
+ trip.stops[0].saved_fact={text:'invalid'};
+ assert.throws(()=>validateTrip(trip), /saved fact/);
+ trip.stops[0].saved_fact='x'.repeat(2001);
+ assert.throws(()=>validateTrip(trip), /saved fact/);
 });

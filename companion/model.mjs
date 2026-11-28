@@ -21,6 +21,9 @@ export function validateTrip(trip) {
   for (const stop of trip.stops) {
     if (!stop || typeof stop.id !== 'string' || !stop.id || ids.has(stop.id)) throw new Error('Invalid stop identifier.');
     ids.add(stop.id);
+    for (const [key, limit] of [['saved_fact',2000],['source',500]]) {
+      if (stop[key] !== undefined && (typeof stop[key] !== 'string' || stop[key].length > limit)) throw new Error('Invalid saved fact or source.');
+    }
     if (typeof stop.name !== 'string' || !stop.name.trim() || stop.name.length > 160) throw new Error('Give each stop a name (up to 160 characters).');
     if (typeof stop.address !== 'string' || stop.address.length > 300 || typeof stop.notes !== 'string' || stop.notes.length > 1000) throw new Error('Stop details are too long.');
     if (!Number.isInteger(stop.day) || stop.day < 1 || stop.day > trip.days) throw new Error('A stop falls outside your trip dates.');
