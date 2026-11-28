@@ -3,12 +3,18 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111c2e"><meta name="description" content="Kinetism motion telemetry, ESP-Mosaico feasibility and our team's next decisions.">
-  <title>Kinetism / Team discussion</title>
-  <link rel="stylesheet" href="styles.css?v=4"><link rel="stylesheet" href="kinetism.css?v=1">
+  <title>Banana Group / Kinetism</title>
+  <link rel="stylesheet" href="styles.css?v=6"><link rel="stylesheet" href="kinetism.css?v=1">
   <script src="clipboard.js?v=1" defer></script><script src="kinetism.js?v=2" defer></script>
+  <link rel="icon" type="image/png" href="assets/banana-group.png">
+  <link rel="apple-touch-icon" href="assets/banana-group.png">
 </head>
 <body>
-<header class="masthead"><a class="brand" href="index.html">PHYSICAL AI <span>/ TEAM DISCUSSION</span></a><a href="#assessment">Assessment</a><a href="#questions">Questions</a><a href="index.html#travel">Travel idea</a></header>
+<header class="masthead">
+    <a class="site-logo" href="index.html" aria-label="Banana Group home"><img src="assets/banana-group.png" alt="Banana Group banana mascot logo" width="640" height="640"></a>
+    <a class="site-title" href="index.html">Banana Group</a>
+    <nav class="site-nav" aria-label="Main navigation"><a href="#assessment">Assessment</a><a href="#questions">Questions</a><a href="index.html#travel">Travel idea</a></nav>
+  </header>
 <main>
   <section class="hero"><div><p class="eyebrow">KINETISM · DISCUSSION BRIEF · 28 NOVEMBER 2026</p><h1>Movement.<br>Feedback.<br><em>Progress.</em></h1><p class="intro">Could our teammate’s arm rehabilitation prototype become an ESP-Mosaico demo? Read the assessment, then help decide what we should build.</p><a class="primary" href="#questions">Answer the questions</a></div><aside class="hero-note"><span class="note-label">THE PROPOSED FIRST DEMO</span><div class="loop"><span>Move an arm</span><b>+</b><span>Stream orientation</span><b>+</b><span>Play & get feedback</span></div><p>One ESP-Mosaico on the upper arm, Wi-Fi telemetry, and Kinetism Desktop.</p><p><strong>Feasible direction. Firmware port required.</strong><br>Compatibility has not been tested on physical hardware.</p></aside></section>
   <section id="assessment" class="content-section"><p class="eyebrow">PROJECT SUMMARY</p><h2>What already exists?</h2><p>Kinetism combines ESP32-C3 boards and BNO080 motion sensors with desktop and mobile rehabilitation prototypes. In the paired setup, a forearm sensor sends data over ESP-NOW to an upper-arm master, which forwards both orientations over Bluetooth LE. Separate firmware streams Wi-Fi/UDP telemetry.</p><div class="summary-grid"><article><h3>Browser dashboard</h3><p>Python telemetry receiver with motion, elbow angle, range of motion, acceleration, and estimated inertial force. Its one-sensor elbow mode requires the upper arm to stay fixed.</p></article><article><h3>Windows desktop</h3><p>Rust/egui application for calibrated shoulder movement, progress views, and a Fruit-Ninja-style arm exercise game. Accepts the Bluetooth pair or one KIN1 Wi-Fi sensor; includes a simulator.</p></article><article><h3>Phone prototype</h3><p>Flutter exercise selection, raw orientation, repetition counting, session logs, goals and reminders. The app documentation identifies significant unfinished patient-assessment features.</p></article></div><p><a href="https://github.com/tansiang9389-gif/Kinetism-motion-telemetry">Explore the Kinetism repository</a></p></section>
