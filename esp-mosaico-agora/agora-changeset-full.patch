@@ -1,0 +1,2948 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 280f8da..813f4b3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -27,6 +27,10 @@ set(ESP_IRIS_BUILD_PROFILE "usb" CACHE STRING "ESP-Iris dependency profile" FORC
+ list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/third-party/esp-claw/components/common/esp_video")
+ # idf.py loads the Iris flash/monitor extension only from trusted component sources.
+ list(APPEND EXTRA_COMPONENT_DIRS "${MOSAICO_UTILS_ROOT}/ESP-Iris/components/esp_iris")
++# Agora RTC SDK vendor component. Registered unconditionally: with
++# CONFIG_ASR_SERVICE_ENABLE_AGORA disabled it compiles an empty stub, so the
++# stock build is unaffected.
++list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/components/agora_iot_sdk")
+ 
+ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+ 
+diff --git a/components/agora_iot_sdk/AGORA_INTEGRATION.md b/components/agora_iot_sdk/AGORA_INTEGRATION.md
+new file mode 100644
+index 0000000..54a57db
+--- /dev/null
++++ b/components/agora_iot_sdk/AGORA_INTEGRATION.md
+@@ -0,0 +1,117 @@
++# Agora ASR Provider — Integration Guide
++
++This branch adds an **Agora RTC transport provider** to `asr_service`,
++alongside the stock Qwen/DashScope provider. Selecting `agora` in the web
++settings routes the AI Create voice pipeline through an Agora RTC channel
++instead of the DashScope WebSocket. Every other function of the firmware is
++untouched: text chat, session history, memory, IM capabilities, camera,
++Bluetooth audio, settings, OTA.
++
++## Architecture
++
++```text
++Voice press (ai_create UI)
++  -> ai_create_voice_port (unchanged)
++  -> ai_create_voice_session (unchanged)
++  -> asr_service (unchanged: PCM queue, capture fence, loudness)
++  -> asr_provider_agora (NEW: agora_rtc_send_audio_data per 80ms chunk)
++  -> Agora RTC channel (SDK built-in OPUS, 16 kHz mono)
++        |                       ^
++        v                       | {"type":"asr_partial|asr_final|asr_error", ...}
++  Your AI peer (agent/ASR worker sharing the channel)
++        |
++        v JSON transcripts via data-stream or RTM
++  -> asr_service result callbacks (unchanged)
++  -> cap_im_ai_create -> claw_core agent (unchanged conversation brain)
++```
++
++### Peer protocol
++
++The device publishes raw mic PCM (`AUDIO_DATA_TYPE_PCM`, 16 kHz, mono, 20 ms
++frames; the SDK encodes to OPUS internally). Your peer process — a server or
++another client joined to the same channel — sends JSON messages back:
++
++| Message | Meaning |
++|---|---|
++| `{"type":"asr_partial","text":"..."}` | utterance so far (replace-only) |
++| `{"type":"asr_final","text":"..."}` | complete utterance; triggers submit |
++| `{"type":"asr_error","message":"..."}` | peer-side failure |
++
++Transport for peer->device messages: RTC data stream (`on_stream_message`) or
++RTM (`on_rtm_data`) — both are parsed with the same handler.
++
++Device->peer control: `{"type":"asr_finish"}` on a cached data stream when the
++user releases the voice key (created once per connection; the SDK allows only
++five data streams per connection lifecycle).
++
++## Files added / changed
++
++| File | Change |
++|---|---|
++| `components/agora_iot_sdk/` | **NEW** vendored SDK: header included; prebuilt libs go in `libs/` |
++| `components/asr_service/src/asr_provider_agora.c` | **NEW** provider implementing `asr_provider_ops_t` |
++| `components/asr_service/Kconfig` | **NEW** `CONFIG_ASR_SERVICE_ENABLE_AGORA` (default off) |
++| `components/asr_service/src/asr_provider.h` | additive: `agora_*` fields in `asr_provider_config_t` |
++| `components/asr_service/include/asr_service.h` | additive: `ASR_SERVICE_PROVIDER_AGORA`, `agora_channel`/`agora_uid` |
++| `components/asr_service/src/asr_service.c` | provider selection; Agora skips credential exchange |
++| `main/main.c` | `agora` branch in `main_apply_asr_config`; config-change comparator |
++| `components/app_config/` | `agora_app_id` / `agora_token` / `agora_channel` / `agora_uid` NVS fields |
++| `components/http_server/` | settings API group `agora`; token masked; AsrPage.tsx Agora block + preset |
++| frontend `i18n/en.ts`, `zh-cn.ts` | Agora settings labels |
++
++## Build steps
++
++1. **Stock build (no Agora)** — unchanged, the option is off:
++   ```bash
++   idf.py bmgr -c ./boards -b esp_mosaico
++   idf.py build
++   ```
++
++2. **Enable the Agora provider**:
++   ```bash
++   idf.py menuconfig   # ASR Service -> Enable Agora RTC ASR provider
++   ```
++   Place the Agora IoT SDK static libraries (`librtsa.a`, `libahpl.a`,
++   `libagora-cjson.a` for ESP32-S3/xtensa) into
++   `components/agora_iot_sdk/libs/`. CMake fails with instructions if they
++   are missing.
++
++3. **Flash and configure**: open the device web settings → Speech
++   Recognition → press the **Agora** preset → fill in:
++   - **Agora App ID** (from the Agora console)
++   - **Agora RTC Token** (minted by *your server*; leave empty only if token
++     auth is disabled on the Agora project)
++   - **Channel** (default `mosaico-voice`) and **UID** (`0` = auto)
++   - Save; the runtime rebuilds the voice adapter automatically (the config
++     comparator now watches the Agora fields too).
++
++## Security model
++
++- **App Certificate never touches the device.** Only App ID + short-lived
++  RTC token. `agora_token` is in the masked-secret list (never returned by
++  the config GET API once set).
++- The token expires → `on_token_privilege_will_expire` warns in the log;
++  update the token in settings (or integrate a token provider via
++  `claw_endpoint_register_provider` for fully automatic renewal).
++
++## Verification checklist
++
++1. Stock build with the option off → firmware behavior identical to upstream.
++2. `npx tsc --noEmit` in `components/http_server/frontend_source` → clean.
++3. Provider = `qwen` + hold-to-talk → unchanged (Qwen path untouched).
++4. Provider = `agora`, peer joined to the channel → speak; `asr_partial`
++   snapshots appear live in the voice overlay; releasing submits
++   `asr_final` into the Agent conversation (`cap_im_ai_create`).
++5. Session history, memory, skills, IM, camera, BT audio → unchanged.
++6. PCM summary log still reports `queue_dropped=0` (the lossless prebuffer
++   is upstream of the provider swap and untouched).
++
++## Known design notes
++
++- One Agora provider instance at a time (matches the SDK's single global
++  callback registration without a user pointer).
++- Qwen remains the default provider; `asr_model` is not required for Agora
++  and is skipped by the service for that provider.
++- The peer protocol is intentionally minimal JSON so the server side can be
++  any Agora-capable agent host (Python `agora-token` + RTC server SDK, or
++  Agora Conversational AI Engine bridged into the same channel).
+diff --git a/components/agora_iot_sdk/CMakeLists.txt b/components/agora_iot_sdk/CMakeLists.txt
+new file mode 100644
+index 0000000..bf861e1
+--- /dev/null
++++ b/components/agora_iot_sdk/CMakeLists.txt
+@@ -0,0 +1,34 @@
++# Vendor component for the Agora IoT (RTC) SDK used by the Agora ASR provider.
++#
++# The official SDK ships prebuilt static libraries per toolchain. Drop the
++# libraries for xtensa-esp32s3 / ESP32-S31 into libs/ (librtsa.a, libahpl.a,
++# libagora-cjson.a) alongside the vendored include/agora_rtc_api.h.
++# See README.md in this directory.
++#
++# When CONFIG_ASR_SERVICE_ENABLE_AGORA is disabled this component compiles an
++# empty stub and adds zero cost to the build.
++
++set(AGORA_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}")
++
++idf_component_register(
++    SRCS "agora_component_stub.c"
++    INCLUDE_DIRS "include"
++)
++
++if(CONFIG_ASR_SERVICE_ENABLE_AGORA)
++    file(GLOB AGORA_SDK_LIBS "${AGORA_SDK_DIR}/libs/*.a")
++    if(NOT AGORA_SDK_LIBS)
++        message(FATAL_ERROR
++            "CONFIG_ASR_SERVICE_ENABLE_AGORA is enabled but no Agora SDK "
++            "libraries were found in components/agora_iot_sdk/libs/. "
++            "Download the Agora IoT SDK (RTC Service SDK) for ESP32-S3/xtensa "
++            "and copy libagora-cjson.a, libahpl.a and librtsa.a into that "
++            "directory. See components/agora_iot_sdk/README.md.")
++    endif()
++    # Prebuilt static libraries are linked through the component target so
++    # every component that requires agora_iot_sdk pulls them in (documented
++    # ESP-IDF pattern for third-party prebuilt libraries).
++    foreach(agora_lib_path ${AGORA_SDK_LIBS})
++        target_link_libraries(${component_lib} INTERFACE "${agora_lib_path}")
++    endforeach()
++endif()
+diff --git a/components/agora_iot_sdk/README.md b/components/agora_iot_sdk/README.md
+new file mode 100644
+index 0000000..82027aa
+--- /dev/null
++++ b/components/agora_iot_sdk/README.md
+@@ -0,0 +1,43 @@
++# agora_iot_sdk — vendored Agora RTC (IoT) SDK for the Agora ASR provider
++
++This component vendors the **Agora RTC Service SDK (IoT SDK)** C API used by
++`asr_service`'s Agora provider.
++
++## Contents
++
++- `include/agora_rtc_api.h` — SDK public header (v4.x API surface:
++  `agora_rtc_init`, `agora_rtc_join_channel`, `agora_rtc_send_audio_data`,
++  RTM login/send).
++- `libs/` — **empty by default**. Place the prebuilt static libraries matching
++  your toolchain here:
++  - `librtsa.a` — RTC service core
++  - `libahpl.a` — audio helper / codec
++  - `libagora-cjson.a` — bundled cJSON (avoid double-linking if your app
++    already links espressif/cjson; harmless otherwise)
++
++## Where to get the libraries
++
++Download the Agora IoT SDK package from Agora (Developer dashboard → SDK
++downloads, or https://docs.agora.io/en/realtime-media/iot/quickstart) and copy
++the libraries for **ESP32-S3 / xtensa-esp32s3-elf** (the ESP32-S31 in this
++product is an S3 variant) into `libs/`.
++
++Community mirrors of the same libs exist on GitHub (e.g. repositories exposing
++`librtsa.a`, `libahpl.a`, `libagora-cjson.a` with `include/agora_rtc_api.h`),
++but for production use Agora's official package so licensing and versioning
++stay clean.
++
++## App ID / certificate handling
++
++The firmware only needs an **App ID** and a per-join **token**. The **App
++Certificate must never be stored on the device** — mint RTC tokens on your own
++server (Agora token builder) and enter the short-lived token in the device
++web settings (or provision it through your credential provider). With token
++auth disabled on the Agora dashboard you may leave the token empty.
++
++## Build behavior
++
++- `CONFIG_ASR_SERVICE_ENABLE_AGORA=n` (default): empty stub component, zero
++  cost; `asr_provider_agora.c` is not compiled.
++- `CONFIG_ASR_SERVICE_ENABLE_AGORA=y`: requires the `.a` files above; the
++  CMake fails with instructions if they are missing.
+diff --git a/components/agora_iot_sdk/agora_component_stub.c b/components/agora_iot_sdk/agora_component_stub.c
+new file mode 100644
+index 0000000..eeae06c
+--- /dev/null
++++ b/components/agora_iot_sdk/agora_component_stub.c
+@@ -0,0 +1,8 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Empty translation unit: keeps the component registrable when the Agora
++ * libraries are absent, and satisfies the linker when they are present.
++ */
+diff --git a/components/agora_iot_sdk/include/agora_rtc_api.h b/components/agora_iot_sdk/include/agora_rtc_api.h
+new file mode 100644
+index 0000000..4bf0232
+--- /dev/null
++++ b/components/agora_iot_sdk/include/agora_rtc_api.h
+@@ -0,0 +1,1376 @@
++/*************************************************************
++ *
++ * This is a part of the Agora RTC Service SDK.
++ * Copyright (C) 2020 Agora IO
++ * All rights reserved.
++ *
++ *************************************************************/
++
++#ifndef __AGORA_RTC_API_H__
++#define __AGORA_RTC_API_H__
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#if defined(_MSC_VER)
++#if defined(__BUILDING_AGORA_SDK__)
++#define __agora_api__ __declspec(dllexport)
++#else
++#define __agora_api__ __declspec(dllimport)
++#endif
++#else
++#define __agora_api__
++#endif
++
++#define AGORA_RTC_CHANNEL_NAME_MAX_LEN (64)
++#define AGORA_RTC_PRODUCT_ID_MAX_LEN (63)
++#define AGORA_RTC_USER_ACCOUNT_MAX_LEN (256)
++#define AGORA_RTC_DATA_STREAM_MAX_LEN (1024)
++#define AGORA_RTM_UID_MAX_LEN (64)
++#define AGORA_RTM_DATA_MAX_LEN (31 * 1024)
++#define AGORA_CREDENTIAL_MAX_LEN (256)
++#define AGORA_CERTIFICATE_MAX_LEN (1024)
++#define AGORA_LICENSE_VALUE_LEN (32)
++
++
++/** Error code. */
++typedef enum {
++/******************************************************************************|
++|                               Common(0~99)                                   |
++*******************************************************************************/
++#if 1 // Common Start
++  /** No error. */
++  ERR_OKAY = 0,
++  /** General error */
++  ERR_FAILED = 1,
++  // Invalid argument
++  ERR_INVALID_PARAM = 2,
++  // Not invalid state to call api, such as can not send audio/video when mute local
++  ERR_INVALID_STATE = 3,
++  // This interface is not support
++  ERR_NOT_SUPPORTED = 4,
++  // Connection not in join channel successfully status
++  ERR_NOT_IN_CHANNEL = 6,
++   // Agora Service is not initialized, please call agora_rtc_init firstly
++  ERR_NOT_INITIALIZED = 7,
++  // Connection is not exist
++  ERR_NOT_EXIST_CONNECTION = 8,
++  /**
++   * An API timeout occurs. Some API methods require the SDK to return the
++   * execution result, and this error occurs if the request takes too long
++   * (more than 10 seconds) for the SDK to process.
++   */
++  ERR_TIMEDOUT = 10,
++  // No memory available
++  ERR_NO_MEMORY = 11,
++   // API async or sync call failed
++  ERR_CALL_FAILED = 12,
++  // Network is unavailable
++  ERR_NET_DOWN = 14,
++  /**
++   * Request to join channel is rejected.
++   * It occurs when local user is already in channel and try to join the same channel again.
++   */
++  ERR_JOIN_CHANNEL_REJECTED = 17,
++  /**
++   * Request to leave channel is rejected.
++   * It occurs when local user is already not in channel and try to leave the channel.
++   */
++  ERR_LEAVE_CHANNEL_REJECTED = 18,
++  // SDK initialization failed due to license unverified(for old license version)
++  ERR_LICENSE_VERIFICATION_FAILURE = 23,
++  // Encrption error
++  ERR_ENCRYPTION = 30,
++  // Decryption error
++  ERR_DECRYPTION = 31,
++  // Custom packet length failed
++  ERR_CUSTOM_PACKET_LENGTH_FAILED = 32,
++
++#endif // Common End
++
++/******************************************************************************|
++|                               RTN(100~199)                                   |
++*******************************************************************************/
++#if 1 // RTN Start
++  /** App ID is invalid. */
++  ERR_INVALID_APP_ID = 101,
++  /** Channel is invalid. */
++  ERR_INVALID_CHANNEL_NAME = 102,
++  /** Fails to get server resources in the specified region. */
++  ERR_NO_SERVER_RESOURCES = 103,
++  /** Server rejected request to look up channel. */
++  ERR_LOOKUP_CHANNEL_REJECTED = 105,
++  /** Server rejected request to open channel. */
++  ERR_OPEN_CHANNEL_REJECTED = 107,
++  /*
++   * Token expired due to reasons belows:
++   * - Authorized Timestamp expired:      The timestamp is represented by the number of
++   *                                      seconds elapsed since 1/1/1970. The user can use
++   *                                      the Token to access the Agora service within five
++   *                                      minutes after the Token is generated. If the user
++   *                                      does not access the Agora service after five minutes,
++   *                                      this Token will no longer be valid.
++   * - Call Expiration Timestamp expired: The timestamp indicates the exact time when a
++   *                                      user can no longer use the Agora service (for example,
++   *                                      when a user is forced to leave an ongoing call).
++   *                                      When the value is set for the Call Expiration Timestamp,
++   *                                      it does not mean that the Token will be expired,
++   *                                      but that the user will be kicked out of the channel.
++   */
++  ERR_TOKEN_EXPIRED = 109,
++  /**
++  * Token is invalid due to reasons belows:
++  * - If application certificate is enabled on the Dashboard,
++  *   valid token SHOULD be set when invoke.
++  *
++  * - If uid field is mandatory, users must specify the same uid as the one used to generate the token,
++  *   when calling `agora_rtc_join_channel`.
++  */
++  ERR_INVALID_TOKEN = 110,
++  /** Dynamic token has been enabled, but is not provided when joining the channel.
++   *  Please specify the valid token when calling `agora_rtc_join_channel`.
++   */
++  ERR_DYNAMIC_TOKEN_BUT_USE_STATIC_KEY = 115,
++  /** Switching roles failed.
++   *  Please try to rejoin the channel.
++   */
++  ERR_SET_CLIENT_ROLE_NOT_AUTHORIZED = 119,
++  /** Decryption fails. The user may have used a different encryption password to join the channel.
++   *  Check your settings or try rejoining the channel.
++   */
++  ERR_DECRYPTION_FAILED = 120,
++  /* Ticket to open channel is invalid */
++  ERR_OPEN_CHANNEL_INVALID_TICKET = 121,
++  /* Try another server. */
++  ERR_OPEN_CHANNEL_TRY_NEXT_VOS = 122,
++  /** Client is banned by the server */
++  ERR_CLIENT_IS_BANNED_BY_SERVER = 123,
++
++  /* create data stream not support reliable + unordered */
++  ERR_DATA_STREAM_NOT_SUPPORTED = 124,
++  /* too many data stream */
++  ERR_TOO_MANY_DATA_STREAMS = 125,
++  /* The data size is over 1024 */
++  ERR_DATA_STREAM_SIZE_TOO_LARGE = 126,
++  /* stream id not exist */
++  ERR_NOT_EXIST_STREAM_ID = 127,
++  /* The bitrate of the sent data exceeds the limit of 6 Kbps*/
++  ERR_DATA_STREAM_BITRATE_LIMIT = 128,
++  /* send data stream exceeds the limit of 60 PPS */
++  ERR_DATA_STREAM_SEND_TOO_OFTEN = 129,
++  /* peer data stream time out*/
++  ERR_DATA_STREAM_TIME_OUT = 130,
++
++#endif // RTN End
++
++/******************************************************************************|
++|                               Audio(200~299)                                 |
++*******************************************************************************/
++#if 1 // Audio Start
++  // Try use audio codec but SDK doesn't support
++  ERR_AUDIO_CODEC_NOT_SUPPORT = 200,
++  // Invalid opus frame size
++  ERR_AUDIO_INVALID_PCM_LEN = 201,
++  // Invalid audio codec param
++  ERR_AUDIO_INVALID_CODEC_PARAM = 202,
++  /** Audio decoder does not match incoming audio data type.
++   *  The audio codec of send and recv must be the same
++   */
++  ERR_AUDIO_DECODER_NOT_MATCH = 221,
++  /** Audio decoder does not enable
++   *  Currently SDK built-in audio codec only supports G722 and OPUS.
++   */
++  ERR_AUDIO_DECODER_NOT_ENABLE = 222,
++#endif // Audio End
++
++/******************************************************************************|
++|                               Video(300~399)                                 |
++*******************************************************************************/
++#if 1 // Video Start
++  /** Sending video data too fast and over the bandwidth limit.
++   *  Very likely that packet loss occurs with this sending speed.
++   */
++  ERR_VIDEO_SEND_OVER_BANDWIDTH_LIMIT = 300,
++  // Video packet packetizer failed
++  ERR_VIDEO_SEND_PACKETIZE_FAILED = 301,
++#endif // Video End
++
++/******************************************************************************|
++|                               RDT(600~620)                                   |
++*******************************************************************************/
++#if 1 // RDT Start
++  ERR_RDT_USER_NOT_EXIST = 600,
++  ERR_RDT_USER_NOT_READY = 601,
++  ERR_RDT_DATA_BLOCKED = 602,
++  ERR_RDT_CMD_EXCEED_LIMIT = 603,
++  ERR_RDT_DATA_EXCEED_LIMIT = 604,
++#endif // RDT End
++
++/******************************************************************************|
++|                               RTM(1000~1099)                                 |
++*******************************************************************************/
++#if 1 // RTM Start
++  ERR_RTM_NOT_LOGINED = 1001,
++  ERR_RTM_HAD_LOGINED = 1002,
++  ERR_RTM_SEND_TO_SELF = 1003,
++  ERR_RTM_EXCEED_MSG_SIZE = 1004,
++  ERR_RTM_EXCEED_MSG_CNT = 1005,
++  ERR_RTM_EXCEED_TCP_SKB = 1006,
++#endif // RTM End
++
++} agora_err_code_e;
++
++typedef enum {
++  /**
++   * 1: Invalid license
++  */
++  ERR_LICENSE_INVALID = 1,
++  /**
++   * 2: License expired
++  */
++  ERR_LICENSE_EXPIRE = 2,
++  /**
++   * 3: Exceed license minutes limit
++  */
++  ERR_LICENSE_MINUTES_EXCEED = 3,
++  /**
++   * 4: License use in limited period
++  */
++  ERR_LICENSE_LIMITED_PERIOD = 4,
++  /**
++   * 5: Same license used in different devices at the same time
++  */
++  ERR_LICENSE_DIFF_DEVICES = 5,
++  /**
++   * 99: SDK internal error
++  */
++  ERR_LICENSE_INTERNAL = 99,
++} license_err_reason_e;
++
++/**
++ * The definition of the user_offline_reason_e enum.
++ */
++typedef enum {
++  /**
++   * 0: Remote user leaves channel actively
++   */
++  USER_OFFLINE_QUIT = 0,
++  /**
++   * 1: Remote user is dropped due to timeout
++   */
++  USER_OFFLINE_DROPPED = 1,
++  /**
++   * 2: The user switches the client role from the host to the audience.
++   */
++  USER_OFFLINE_BECOME_AUDIENCE = 2,
++} user_offline_reason_e;
++
++/**
++ * The definition of the video_data_type_e enum.
++ */
++typedef enum {
++  /* 0: YUV420 */
++  VIDEO_DATA_TYPE_YUV420 = 0,
++  /* 2: H264 */
++  VIDEO_DATA_TYPE_H264 = 2,
++  /* 3: H265 */
++  VIDEO_DATA_TYPE_H265 = 3,
++  /* 6: generic */
++  VIDEO_DATA_TYPE_GENERIC = 6,
++  /* 20: generic JPEG */
++  VIDEO_DATA_TYPE_GENERIC_JPEG = 20,
++} video_data_type_e;
++
++/**
++ * The definition of the video_frame_type_e enum.
++ */
++typedef enum {
++  /**
++   * 0: unknow frame type
++   * If you set it ,the SDK will judge the frame type
++   */
++  VIDEO_FRAME_AUTO_DETECT = 0,
++  /**
++   * 3: key frame
++   */
++  VIDEO_FRAME_KEY = 3,
++  /*
++   * 4: delta frame, e.g: P-Frame
++   */
++  VIDEO_FRAME_DELTA = 4,
++} video_frame_type_e;
++
++typedef uint16_t video_frame_rate_e;
++
++/**
++ * Video stream types.
++ */
++typedef enum {
++  /**
++   * 0: The high-quality video stream, which has a higher resolution and bitrate.
++   */
++  VIDEO_STREAM_HIGH = 0,
++  /**
++   * 1: The low-quality video stream, which has a lower resolution and bitrate.
++   */
++  VIDEO_STREAM_LOW = 1,
++} video_stream_type_e;
++
++/*
++ * Video rotation information.
++ */
++typedef enum {
++  /**
++   * 0: Rotate the video by 0 degree clockwise.
++   */
++  VIDEO_ORIENTATION_0 = 0,
++  /**
++   * 90: Rotate the video by 90 degrees clockwise.
++   */
++  VIDEO_ORIENTATION_90 = 1,
++  /**
++   * 180: Rotate the video by 180 degrees clockwise.
++   */
++  VIDEO_ORIENTATION_180 = 2,
++  /**
++   * 270: Rotate the video by 270 degrees clockwise.
++   */
++  VIDEO_ORIENTATION_270 = 3
++} video_orientation_e;
++
++/**
++ * The definition of the video_frame_info_t struct.
++ */
++typedef struct {
++  /**
++   * The video data type: #video_data_type_e.
++   */
++  video_data_type_e data_type;
++  /**
++   * The video stream type: #video_stream_type_e
++   */
++  video_stream_type_e stream_type;
++  /**
++   * The frame type of the encoded video frame: #video_frame_type_e.
++   */
++  video_frame_type_e frame_type;
++  /**
++   * The number of video frames per second, can be set 0-60.
++   * -This value will be used for calculating timestamps of the encoded image.
++   * - If frame_per_sec equals zero, then real timestamp will be used.
++   * - Otherwise, timestamp will be adjusted to the value of frame_per_sec set.
++   */
++  video_frame_rate_e frame_rate;
++  /**
++   * The rotation information of the encoded video frame: #VIDEO_ORIENTATION.
++   */
++  video_orientation_e rotation;
++} video_frame_info_t;
++
++/**
++ * Audio codec type list.
++ */
++typedef enum {
++  /**
++   * 0: Disable
++   */
++  AUDIO_CODEC_DISABLED = 0,
++  /**
++   * 1: OPUS
++   */
++  AUDIO_CODEC_TYPE_OPUS = 1,
++  /**
++   * 2: G722
++   */
++  AUDIO_CODEC_TYPE_G722 = 2,
++  /**
++   * 3: G711A
++   */
++  AUDIO_CODEC_TYPE_G711A = 3,
++  /**
++   * 4: G711U
++   */
++  AUDIO_CODEC_TYPE_G711U = 4,
++} audio_codec_type_e;
++
++/**
++ * Audio data type list.
++ */
++typedef enum {
++  /**
++   * 1: OPUS, sample=16k
++   */
++  AUDIO_DATA_TYPE_OPUS = 1,
++  /**
++   * 2: OPUSFB, sample=48k
++   */
++  AUDIO_DATA_TYPE_OPUSFB = 2,
++  /**
++   * 3: PCMA, sample=8k
++   */
++  AUDIO_DATA_TYPE_PCMA = 3,
++  /**
++   * 4: PCMU, sample=8k
++   */
++  AUDIO_DATA_TYPE_PCMU = 4,
++  /**
++   * 5: G722, sample=16k
++   */
++  AUDIO_DATA_TYPE_G722 = 5,
++  /*
++   * 6: AACLC sample=8k
++   */
++  AUDIO_DATA_TYPE_AACLC_8K = 6,
++  /*
++   * 7: AACLC sample=16k
++   */
++  AUDIO_DATA_TYPE_AACLC_16K = 7,
++  /**
++   * 8: AACLC, sample=48k
++   */
++  AUDIO_DATA_TYPE_AACLC = 8,
++  /**
++   * 9: HEAAC, sample=32k
++   */
++  AUDIO_DATA_TYPE_HEAAC = 9,
++  /**
++   * 10: HEAAC2, sample=48k
++   */
++  AUDIO_DATA_TYPE_HEAAC2 = 10,
++  /*
++   * 11: AACLC3 sample=8k 2CH
++   */
++  AUDIO_DATA_TYPE_AACLC_8K_2CH = 11,
++  /*
++   * 12: AACLC2 sample=16k 2CH
++   */
++  AUDIO_DATA_TYPE_AACLC_16K_2CH = 12,
++  /**
++   * 13: AACLC, sample=48k 2CH
++   */
++  AUDIO_DATA_TYPE_AACLC_2CH = 13,
++  /**
++   * 14: HEAAC, sample=48k 2CH
++   */
++  AUDIO_DATA_TYPE_HEAAC_2CH = 14,
++  /**
++   * 15: HEAAC2, sample=48k 2CH
++   */
++  AUDIO_DATA_TYPE_HEAAC2_2CH = 15,
++  /**
++   * 100: PCM (audio codec should be enabled)
++   */
++  AUDIO_DATA_TYPE_PCM = 100,
++  /**
++   * 253: GENERIC
++   */
++  AUDIO_DATA_TYPE_GENERIC = 253,
++} audio_data_type_e;
++
++/**
++ * The definition of the audio_frame_info_t struct.
++ */
++typedef struct {
++  /**
++   * Audio data type, reference #audio_data_type_e.
++   */
++  audio_data_type_e data_type;
++} audio_frame_info_t;
++
++/**
++ * The definition of log level enum
++ */
++typedef enum {
++  RTC_LOG_DEFAULT = 0, // the same as RTC_LOG_NOTICE
++  RTC_LOG_EMERG, // system is unusable
++  RTC_LOG_ALERT, // action must be taken immediately
++  RTC_LOG_CRIT, // critical conditions
++  RTC_LOG_ERROR, // error conditions
++  RTC_LOG_WARNING, // warning conditions
++  RTC_LOG_NOTICE, // normal but significant condition, default level
++  RTC_LOG_INFO, // informational
++  RTC_LOG_DEBUG, // debug-level messages
++} rtc_log_level_e;
++
++/**
++ * IP areas.
++ */
++typedef enum {
++  /* the same as AREA_CODE_GLOB */
++  AREA_CODE_DEFAULT = 0x00000000,
++  /* Mainland China. */
++  AREA_CODE_CN = 0x00000001,
++  /* North America. */
++  AREA_CODE_NA = 0x00000002,
++  /* Europe. */
++  AREA_CODE_EU = 0x00000004,
++  /* Asia, excluding Mainland China. */
++  AREA_CODE_AS = 0x00000008,
++  /* Japan. */
++  AREA_CODE_JP = 0x00000010,
++  /* India. */
++  AREA_CODE_IN = 0x00000020,
++  /* Oceania */
++  AREA_CODE_OC = 0x00000040,
++  /* South-American */
++  AREA_CODE_SA = 0x00000080,
++  /* Africa */
++  AREA_CODE_AF = 0x00000100,
++  /* South Korea */
++  AREA_CODE_KR = 0x00000200,
++  /* Hong Kong and Macou */
++  AREA_CODE_HKMC = 0x00000400,
++  /* United States */
++  AREA_CODE_US = 0x00000800,
++  /* Russia */
++  AREA_CODE_RU = 0x00001000,
++  /* The global area (except China) */
++  AREA_CODE_OVS = 0xFFFFFFFE,
++  /* (Default) Global. */
++  AREA_CODE_GLOB = (0xFFFFFFFF),
++} area_code_e;
++
++/**
++ * log config
++ */
++typedef struct {
++  bool log_disable;
++  bool log_disable_desensitize;
++  rtc_log_level_e log_level;
++  const char *log_path;
++  const char *log_tag;
++  int (*log_printf)(const char *fmt, ...);
++} log_config_t;
++
++/**
++ * The definition of the service option
++ */
++typedef struct {
++  /**
++   * area code for regional restriction, default is golbal, Supported areas refer to enum area_code_e
++   * and bit operations for multiple regions are supported
++   */
++  uint32_t area_code;
++  /**
++   * the  product_id (device name), the max product_id length is 63
++   */
++  char product_id[AGORA_RTC_PRODUCT_ID_MAX_LEN + 1];
++  /**
++   * sdk log config
++   */
++  log_config_t log_cfg;
++  /**
++   * license value return when license actived, the max license_value length is 32
++   * Supported character scopes are:
++   * - The 26 lowercase English letters: a to z
++   * - The 26 uppercase English letters: A to Z
++   * - The 10 numbers: 0 to 9
++   */
++  char license_value[AGORA_LICENSE_VALUE_LEN + 1];
++  /**
++   * Determines whether to enable domain limit.
++   * - `true`: only connect to servers that already parsed by DNS
++   * - `false`: (Default) connect to servers with no limit
++   */
++  bool domain_limit;
++
++} rtc_service_option_t;
++
++typedef struct {
++  /**
++   * Configure sdk built-in audio codec
++   * If AUDIO_CODEC_TYPE_OPUS is selected, your PCM data is encoded as OPUS and then streamed to Agora channel
++   * If AUDIO_CODEC_TYPE_G722 is selected, your PCM data is encoded as G722 and then streamed to Agora channel
++   * If you provide encoded audio data, such as AAC, instead of raw PCM, please disable audio codec by selecting AUDIO_CODEC_DISABLED
++   */
++  audio_codec_type_e audio_codec_type;
++  /**
++   * Pcm sample rate.
++   */
++  int pcm_sample_rate;
++  /**
++   * Pcm channel number.
++   */
++  int pcm_channel_num;
++  /**
++   * Pcm duration. default 20ms
++   */
++  int pcm_duration;
++} audio_codec_option_t;
++
++/**
++ * The definition of the rtc_audio_process_options_t struct.
++ */
++typedef struct{
++  // whether to open audio process
++  bool enable_audio_process;
++  // whether to open uplink aec
++  bool enable_aec;
++  // whether to open downlink aec;
++  bool enable_downlink_aec;
++  // whether to open ns
++  bool enable_ns;
++
++  bool ref_data_from_sdk;
++  // whether to dump audio data from audio process
++  bool enable_dump_data;
++} rtc_audio_process_options_t;
++
++
++/**
++ * The definition of the packet_info_t struct.
++ */
++typedef struct {
++  // The packet data. [in/out]
++  void *data;
++  // The packet data size. [in/out]
++  uint16_t size;
++} packet_info_t;
++
++/**
++ * The definition of the packet_type_e enum.
++ */
++typedef enum {
++  // 0: audio packet type.
++  PACKET_AUDIO = 0,
++  // 1: video packet type.
++  PACKET_VIDEO = 1,
++  // 2: rdt packet type.
++  PACKET_RDT = 2,
++  // 15: invalid packet type.
++  PACKET_INVALID = 0x0F,
++} packet_type_e;
++
++/**
++ * The definition of the rtc_channel_options_t struct.
++ */
++typedef struct {
++  // whether to auto subscribe audio
++  bool auto_subscribe_audio;
++  // whether to auto subscribe video
++  bool auto_subscribe_video;
++  // whether to use the audio jitter buffer
++  bool enable_audio_jitter_buffer;
++  // whether to use the audio mixing function, depends on enable_audio_jitter_buffer
++  bool enable_audio_mixer;
++  // audio encode and decode configuration when send pcm audio data by #agora_rtc_send_audio_data
++  audio_codec_option_t audio_codec_opt;
++  // audio process options
++  rtc_audio_process_options_t audio_process_opt;
++
++
++
++} rtc_channel_options_t;
++
++
++/**
++ * Network event type enum
++ */
++typedef enum {
++  NETWORK_EVENT_DOWN = 0,
++  NETWORK_EVENT_UP,
++  NETWORK_EVENT_CHANGE,
++} network_event_e;
++
++
++
++/**
++ * Connection identification
++ */
++typedef uint32_t connection_id_t;
++
++/**
++ * Special connection id
++ */
++// All connections Created
++#define CONNECTION_ID_ALL ((connection_id_t)0)
++// Invalid connection id
++#define CONNECTION_ID_INVALID ((connection_id_t)-1)
++
++/**
++ * connection info
++ */
++typedef struct {
++  // Connection identification
++  connection_id_t conn_id;
++  // user id
++  uint32_t uid;
++  // channel name
++  char channel_name[AGORA_RTC_CHANNEL_NAME_MAX_LEN + 1];
++} connection_info_t;
++
++/**
++ * rtc statistics
++ */
++typedef struct rtc_stats_s {
++  bool lan_accelerate_state;
++} rtc_stats_t;
++
++/**
++ * Agora RTC SDK event handler
++ */
++typedef struct {
++  /**
++   * Occurs when local user joins channel successfully.
++   *
++   * @param[in] conn_id    Connection identification
++   * param[in] uid         local uid
++   * @param[in] elapsed_ms Time elapsed (ms) since channel is established
++   */
++  void (*on_join_channel_success)(connection_id_t conn_id, uint32_t uid, int elapsed_ms);
++
++  /**
++   * Occurs when the connection of channel is interrupt or keepalive timeout(4s).
++   *
++   * @param[in] conn_id    Connection identification
++   */
++  void (*on_reconnecting)(connection_id_t conn_id);
++
++  /**
++   * Occurs when connection of channel is disconnected from the server more than 10s
++   *
++   * @param[in] conn_id    Connection identification
++   */
++  void (*on_connection_lost)(connection_id_t conn_id);
++
++  /**
++   * Occurs when local user rejoins channel successfully after disconnect
++   *
++   * When channel loses connection with server due to network problems,
++   * SDK will retry to connect automatically. If success, it will be triggered.
++   *
++   * @param[in] conn_id    Connection identification
++   * @param[in] uid        local uid
++   * @param[in] elapsed_ms Time elapsed (ms) since rejoin due to network
++   */
++  void (*on_rejoin_channel_success)(connection_id_t conn_id, uint32_t uid, int elapsed_ms);
++
++  /**
++   * Occurs when connection license verification fails
++   *
++   * You can know the reason accordding to error code
++   * @param[in] conn_id Connection identification
++   * @param[in] error   Error code, see #license_err_reason_e
++   */
++  void (*on_license_validation_failure)(connection_id_t conn_id, int error);
++
++  /**
++   * Report error message during runtime.
++   *
++   * In most cases, it means SDK can't fix the issue and application should take action.
++   *
++   * @param[in] conn_id Connection identification
++   * @param[in] code    Error code, see #agora_err_code_e
++   * @param[in] msg     Error message
++   */
++  void (*on_error)(connection_id_t conn_id, int code, const char *msg);
++
++  /**
++   * Occurs when a remote user joins channel successfully.
++   *
++   * @param[in] conn_id    Connection identification
++   * @param[in] uid        Remote user ID
++   * @param[in] elapsed_ms Time elapsed (ms) since channel is established
++   */
++  void (*on_user_joined)(connection_id_t conn_id, uint32_t uid, int elapsed_ms);
++
++  /**
++   * Occurs when remote user leaves the channel.
++   *
++   * @param[in] conn_id Connection identification
++   * @param[in] uid     Remote user ID
++   * @param[in] reason  Reason, see #user_offline_reason_e
++   */
++  void (*on_user_offline)(connection_id_t conn_id, uint32_t uid, int reason);
++
++
++  /**
++   * Occurs when a remote user sends notification before enable/disable sending audio.
++   *
++   * @param[in] conn_id Connection identification
++   * @param[in] uid     Remote user ID
++   * @param[in] muted   Mute status:
++   *                    - false(0): unmuted
++   *                    - true (1): muted
++   */
++  void (*on_user_mute_audio)(connection_id_t conn_id, uint32_t uid, bool muted);
++
++  /**
++   * Occurs when a remote user sends notification before enable/disable sending video.
++   *
++   * @param[in] conn_id Connection identification
++   * @param[in] uid     Remote user ID
++   * @param[in] muted   Mute status:
++   *                    - false(0): unmuted
++   *                    - true (1): muted
++   */
++  void (*on_user_mute_video)(connection_id_t conn_id, uint32_t uid, bool muted);
++
++  /**
++   * Occurs when receiving the audio frame of a remote user in the channel.
++   *
++   * @param[in] conn_id    Connection identification
++   * @param[in] uid        Remote user ID to which data is sent
++   * @param[in] sent_ts    Timestamp (ms) for sending data
++   * @param[in] data_ptr   Audio frame buffer
++   * @param[in] data_len   Audio frame buffer length (bytes)
++   * @param[in] frame_info Audio frame info
++   */
++  void (*on_audio_data)(connection_id_t conn_id, uint32_t uid, uint16_t sent_ts, const void *data_ptr, size_t data_len,
++                        const audio_frame_info_t *info_ptr);
++
++  /**
++   * Occurs every 20ms.
++   *
++   * @param[in] conn_id     Connection identification
++   * @param[in] data_ptr    Audio frame buffer
++   * @param[in] data_len    Audio frame buffer length (bytes)
++   * @param[in] frame_info  Audio frame info
++   */
++  void (*on_mixed_audio_data)(connection_id_t conn_id, const void *data_ptr, size_t data_len,
++                              const audio_frame_info_t *info_ptr);
++
++  /**
++   * Occurs when receiving the video frame of a remote user in the channel.
++   *
++   * @param[in] conn_id      Connection identification
++   * @param[in] uid          Remote user ID to which data is sent
++   * @param[in] sent_ts      Timestamp (ms) for sending data
++   * @param[in] data_ptr     Video frame buffer
++   * @param[in] data_len     Video frame buffer lenth (bytes)
++   * @param[in] frame_info   Video frame info
++   */
++  void (*on_video_data)(connection_id_t conn_id, uint32_t uid, uint16_t sent_ts, const void *data_ptr, size_t data_len,
++                        const video_frame_info_t *info_ptr);
++
++  /**
++   * Occurs when network bandwidth change is detected. User is expected to adjust encoder bitrate to |target_bps|
++   *
++   * @param[in] conn_id    Connection identification
++   * @param[in] target_bps Target value (bps) by which the bitrate should update
++   */
++  void (*on_target_bitrate_changed)(connection_id_t conn_id, uint32_t target_bps);
++
++  /**
++   * Occurs when a remote user requests a keyframe.
++   * This callback notifies the sender to generate a new keyframe.
++   *
++   * @param[in] conn_id      Connection identification
++   * @param[in] uid          Remote user ID
++   * @param[in] stream_type  Stream type for which a keyframe is requested
++   */
++  void (*on_key_frame_gen_req)(connection_id_t conn_id, uint32_t uid, video_stream_type_e stream_type);
++
++  /**
++   * The SDK triggers this callback once every two seconds after join the channel.
++   *
++   * @param[in] conn_id      Connection identification
++   * @param[in] stats        The statistics of the connection
++   */
++  void (*on_rtc_stats)(connection_id_t conn_id, rtc_stats_t stats);
++
++
++  /**
++   * Occurs when token will expired.
++   *
++   * @param[in] conn_id    Connection identification
++   * @param[in] token      The token will expire
++   */
++  void (*on_token_privilege_will_expire)(connection_id_t conn_id, const char *token);
++
++
++
++  /**
++   * Occur when receive a stream message.
++   *
++   * @param[in] conn_id     Connection identification
++   * @param[in] uid         Remote user ID
++   * @param[in] stream_id   stream_id in stream message
++   * @param[in] data        data of message
++   * @param[in] length      length of message
++   * @param[in] sent_ts      time of message sent
++   */
++  void (*on_stream_message)(connection_id_t conn_id, uint32_t uid, int stream_id, const char* data, size_t length, uint64_t sent_ts);
++
++  /**
++   * Occur when receive incoming message for custom-defined
++   * @param[in] packet_type     packet message type
++   * @param[in/out] pkt_info    packet information data and size, both input and output
++   */
++void (*on_packet_incoming)(packet_type_e packet_type, packet_info_t *pkt_info);
++
++  /**
++   * Occur when sending outgoing message for custom-defined
++   * @param[in] packet_type     packet message type
++   * @param[in/out] pkt_info    packet information data and size, both input and output
++   */
++void (*on_packet_outgoing)(packet_type_e packet_type, packet_info_t *pkt_info);
++} agora_rtc_event_handler_t;
++
++/**
++ * @brief Get SDK version.
++ * @return A const static string describes the SDK version
++ */
++extern const char *agora_rtc_get_version(void);
++
++/**
++ * @brief Convert error code to const static string.
++ * @note You do not have to release the string after use.
++ * @param[in] err Error code
++ * @return Const static error string
++ */
++extern __agora_api__ const char *agora_rtc_err_2_str(int err);
++
++
++/**
++ * @brief Initialize the Agora RTSA service.
++ * @note Each process can only be initialized once.
++ * @param[in] app_id          Application ID
++ *                            If 'uid' is set as 0, SDK will assign a valid ID to the user
++ * @param[in] event_handler   A set of callback that handles Agora SDK events
++ * @param[in] option          RTC service option when init, If need't set option, set NULL
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_init(const char *app_id, const agora_rtc_event_handler_t *event_handler,
++                                        rtc_service_option_t *option);
++/**
++ * @brief Release all resource allocated by Agora RTSA SDK
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_fini(void);
++
++/**
++ * @brief Set the log level.
++ * @param[in] level Log level. Range reference to rtc_log_level_e enum
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_set_log_level(rtc_log_level_e level);
++
++/**
++ * @brief Sets the log file configuration.
++ * @param[in] per_logfile_size The size (bytes) of each log file.
++ *                             The value range is [0, 10*1024*1024(10MB)], default 1*1024*1024(1MB).
++ *                             0 means set log off
++ * @param[in] logfile_roll_count The maximum number of log file numbers.
++ *                               The value range is [0, 100], default 10.
++ *                               0 means set log off
++ * @return
++ * - 0: Success.
++ * - <0: Failure.
++ */
++extern __agora_api__ int agora_rtc_config_log(int size_per_file, int max_file_count);
++
++/**
++ * @brief Create a connection, connection can join channel
++ * @param[out] conn_id: Store created connection id
++ * @return
++ *  - =0: Success
++ *  - <0: Failure
++ */
++extern __agora_api__ int agora_rtc_create_connection(connection_id_t *conn_id);
++
++/**
++ * @brief Destroy a connection
++ * @param[in] conn_id    : Connection identification
++ * @return
++ *  - =0: Success
++ *  - <0: Failure
++ */
++extern __agora_api__ int agora_rtc_destroy_connection(connection_id_t conn_id);
++
++/**
++ * @brief Get a connection info
++ * @param[in] conn_id    : Connection identification
++ * @param[out] conn_info : Connection info
++ * @return
++ *  - =0: Success
++ *  - <0: Failure
++ */
++extern __agora_api__ int agora_rtc_get_connection_info(connection_id_t conn_id, connection_info_t *conn_info);
++
++
++/**
++ * @brief Local user joins channel.
++ * @note Users in the same channel with the same App ID can send data to each other.
++ *   You can join more than one channel at the same time. All channels that
++ *   you join will receive the audio/video data stream that you send unless
++ *   you stop sending the audio/video data stream in a specific channel.
++ * @param[in] conn_id      : Connection identification
++ * @param[in] channel_name : Channel name
++ *   Length=strlen(channel_name) should be less than 64 bytes. Supported character scopes are:
++ *   - The 26 lowercase English letters: a to z
++ *   - The 26 uppercase English letters: A to Z
++ *   - The 10 numbers: 0 to 9
++ *   - The space
++ *   - "!", "#", "$", "%", "&", "(", ")", "+", "-", ":", ";", "<",
++ *     "=", ".", ">", "?", "@", "[", "]", "^", "_", " {", "}", "|", "~", ","
++ * @param[in] uid   : User ID.
++ *   A 32-bit unsigned integer with a value ranging from 1 to 2^32-1. The uid must be unique.
++ *   If a uid is set to 0, the SDK assigns and returns a uid in the on_join_channel_success callback.
++ *     Your application must record and maintain the returned uid, because the SDK does not do so.
++ * @param[in] token : Token string generated by the server, length=strlen(token) Range is [32, 512]
++ *   - if token authorization is enabled on developer website, it should be set correctly
++ *   - else token can be set as `NULL`
++ * @param[in] options   channel options when create channel. If do not set channel options, set NULL
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_join_channel(connection_id_t conn_id, const char *channel_name, uint32_t uid,
++                                                const char *token, rtc_channel_options_t *options);
++
++
++/**
++ * @brief Allow Local user leaves channel.
++ * @note Local user should leave channel when data transmission is stopped
++ * @param[in] conn_id   : Connection identification
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_leave_channel(connection_id_t conn_id);
++
++/**
++ * @brief Renew token for specific channel OR all channels.
++ * @note Token should be renewed when valid duration reached expiration.
++ * @param[in] conn_id   Connection identification
++ * @param[in] token     Token string, strlen(token) Range is [32, 512]
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_renew_token(connection_id_t conn_id, const char *token);
++
++/**
++ * Set network state
++ * @note It should only be used on systems where the SDK is not aware of network events, such as Android11 and later.
++ * @param event : network event, ref@network_event_e
++ * @return =0: success; <0: failure
++ */
++extern __agora_api__ int agora_rtc_notify_network_event(network_event_e event);
++
++/**
++ * @brief Decide whether to enable/disable sending local audio data to specific channel OR all channels.
++ * @param[in] conn_id   Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param[in] mute      Toggle sending local audio
++ *                      - false(0): unmuted
++ *                      - true (1): muted
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_mute_local_audio(connection_id_t conn_id, bool mute);
++
++/**
++ * @brief Decide whether to enable/disable sending local video data to specific channel OR all channels.
++ * @param[in] conn_id   Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param[in] mute      Toggle sending local video
++ *                      - false(0): unmuted
++ *                      - true (1): muted
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_mute_local_video(connection_id_t conn_id, bool mute);
++/**
++ * @brief Decide whether to enable/disable receiving remote audio data from specific channel OR all channels.
++ * @param[in] conn_id      Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param[in] remote_uid    Remote user ID
++ *                          - if `remote_uid` is set 0, it's for all users
++ *                          - else it's for specific user
++ * @param[in] mute          Toggle receiving remote audio
++ *                          - false(0): unmuted
++ *                          - true (1): muted
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_mute_remote_audio(connection_id_t conn_id, uint32_t remote_uid, bool mute);
++
++/**
++ * @brief Decide whether to enable/disable receiving remote video data from specific channel OR all channels.
++ * @param[in] conn_id       Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param[in] remote_uid    Remote user ID
++ *                          - if `remote_uid` is set 0, it's for all users
++ *                          - else it's for specific user
++ * @param[in] mute          Toggle receiving remote video
++ *                          - false(0): unmuted
++ *                          - true (1): muted
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_mute_remote_video(connection_id_t conn_id, uint32_t remote_uid, bool mute);
++
++/**
++ * @brief Request remote user to generate a keyframe for all video streams OR specific video stream.
++ * @param[in] conn_id      Connection identification
++ * @param[in] remote_uid   Remote user ID
++ *                         - if `remote_uid` is set 0, it's for all users
++ *                         - else it's for specific user
++ * @param[in] stream_type    Stream type
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_request_video_key_frame(connection_id_t conn_id, uint32_t remote_uid,
++                                                           video_stream_type_e stream_type);
++/**
++ * @brief Send an audio frame to all channels OR specific channel.
++ *        All remote users in this channel will receive the audio frame.
++ * @note All channels that you joined will receive the audio frame that you send
++ *       unless you stop sending the local audio to a specific channel.
++ * @param[in] conn_id   Connection identification
++ * @param[in] data_ptr  Audio frame buffer
++ * @param[in] data_len  Audio frame buffer length (bytes)
++ * @param[in] info_ptr  Audio frame info, see #audio_frame_info_t
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_send_audio_data(connection_id_t conn_id, const void *data_ptr, size_t data_len,
++                                                   audio_frame_info_t *info_ptr);
++
++/**
++ * @brief Send a video frame to all channels OR specific channel.
++ *        All remote users in the channel will receive the video frame.
++ * @note All channels that you join will receive the video frame that you send
++ *       unless you stop sending the local video to a specific channel.
++ * @param[in] conn_id   Connection identification
++ * @param[in] data_ptr  Video frame buffer
++ * @param[in] data_len  Video frame buffer length (bytes)
++ * @param[in] info_ptr  Video frame info
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_send_video_data(connection_id_t conn_id, const void *data_ptr, size_t data_len,
++                                                   video_frame_info_t *info_ptr);
++/**
++ * @brief Set network bandwdith estimation (bwe) param
++ * @param[in] conn_id   : Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param[in] min_bps   : bwe min bps
++ * @param[in] max_bps   : bwe max bps
++ * @param[in] start_bps : bwe start bps
++ *
++ * @return:
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_set_bwe_param(connection_id_t conn_id, uint32_t min_bps, uint32_t max_bps,
++                                                 uint32_t start_bps);
++
++
++
++
++/**
++ * Set config params
++ *
++ * @param [in] connid : Connection identification, if set CONNECTION_ID_ALL(0) is for all connections
++ * @param [in] params : config params described by json
++ * @return:
++ *  - = 0: Success
++ *  - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_set_params(connection_id_t conn_id, const char *params);
++
++
++
++/**
++* Creates a data stream.
++*
++* Each user can create up to five data streams during the lifecycle of a connection.
++* Call after join channel
++*
++* @note Set both the `reliable` and `ordered` parameters as `true` or `false`. Do not set one as `true` and the other as `false`.
++*
++* @param[in] conn_id Connection identification
++* @param[out] streamId The pointer to the ID of the data stream.
++* @param[in] reliable Whether to guarantee the receivers receive the data stream within five seconds:
++* - `true`: Guarantee that the receivers receive the data stream within five seconds.
++            If the receivers do not receive the data stream within five seconds, the SDK reports an error to the application.
++* - `false`: Do not guarantee that the receivers receive the data stream within five seconds
++             and the SDK does not report any error message for data stream delay or missing.
++* @param[in] ordered Whether the receivers receive the data stream in the order of sending:
++* - `true`: The receivers receive the data stream in the order of sending.
++* - `false`: The receivers do not receive the data stream in the order of sending.
++*
++* @return
++* - 0: Success.
++* - < 0: Failure.
++*/
++extern __agora_api__ int agora_rtc_create_data_stream(connection_id_t conn_id, int* stream_id, bool reliable, bool ordered);
++
++/** Sends data stream messages to all users in a channel.
++*
++* @note This method has the following restrictions:
++* - Up to 30 packets can be sent per second in a channel with a maximum size of 1 kB for each packet.
++* - Each client can send up to 6 kB of data per second.
++* - Each user can have up to five data streams simultaneously.
++*
++* @param[in] streamId The ID of the sent data stream, returned in the "agora_rtc_create_data_stream" method.
++* @param[in] data The pointer to the sent data.
++* @param[in] length The length of the sent data.
++*
++* @return
++* - 0: Success.
++* - < 0: Failure.
++*/
++extern __agora_api__ int agora_rtc_send_stream_message(connection_id_t conn_id, int stream_id, const char* data, size_t length);
++
++
++/** RTM **/
++
++/**
++ * RTM event type list
++ */
++typedef enum {
++  /**
++   * 0: LOGIN
++   */
++  RTM_EVENT_TYPE_LOGIN = 0,
++  /**
++   * 1: KICKOFF
++   */
++  RTM_EVENT_TYPE_KICKOFF = 1,
++  /**
++   * 2: EXIT
++   */
++  RTM_EVENT_TYPE_EXIT = 2,
++} rtm_event_type_e;
++
++typedef enum {
++  // initial msg state
++  RTM_MSG_STATE_INIT = 0,
++  // msg had been received by peer
++  RTM_MSG_STATE_RECEIVED,
++  // peer maybe not received the msg
++  RTM_MSG_STATE_UNREACHABLE,
++  // msg had been timeout(10s)
++  RTM_MSG_STATE_TIMEOUT,
++} rtm_msg_state_e;
++
++typedef enum {
++  /** no error */
++  ERR_RTM_OK = 0,
++  /** general error */
++  ERR_RTM_FAILED = 1,
++  /** Login is rejected by the server. */
++  ERR_RTM_LOGIN_REJECTED = 2,
++  /**  invalid rtm uid */
++  ERR_RTM_INVALID_RTM_UID = 3,
++  /** The token is invalid. */
++  ERR_RTM_LOGIN_INVALID_TOKEN = 5,
++  /** Unauthorized login. */
++  ERR_RTM_LOGIN_NOT_AUTHORIZED = 7,
++  ERR_RTM_LOCAL_NETDOWN = 8,
++  ERR_RTM_LOCAL_INTERRUPT = 9,
++  ERR_RTM_LOCAL_TIMEOUT = 10,
++  ERR_RTM_SERVER_TIMEOUT = 11,
++
++  /**  invalid appid, 101 */
++  ERR_RTM_INVALID_APP_ID = ERR_INVALID_APP_ID,
++  /** The server rejected the request to look up the channel, 105 */
++  WARN_RTM_LOOKUP_CHANNEL_REJECTED = ERR_LOOKUP_CHANNEL_REJECTED,
++  /** Authorized Timestamp expired, 109 */
++  ERR_RTM_TOKEN_EXPIRED = ERR_TOKEN_EXPIRED,
++  /** invalid token, 110 */
++  ERR_RTM_INVALID_TOKEN = ERR_INVALID_TOKEN,
++
++} rtm_err_code_e;
++
++/**
++ * Agora RTC SDK RTM event handler
++ */
++typedef struct {
++  /**
++   * Occurs when data comes from RTM
++   * @param[in] rtm_uid    The remote rtm uid which the data come from.
++   * @param[in] msg        The Data received.
++   * @param[in] msg_len    Length of the data received.
++   */
++  void (*on_rtm_data)(const char *rtm_uid, const void *msg, size_t msg_len);
++  /**
++   * Occurs when RTM event occurs
++   * @param[in] rtm_uid    RTM UID
++   * @param[in] event_type Event type
++   * @param[in] event_info Event info of event type
++   */
++  void (*on_rtm_event)(const char *rtm_uid, rtm_event_type_e event_type, rtm_err_code_e err_code);
++  /**
++   * Report the result of the "agora_rtc_send_rtm_data" method call
++   * @param[in] rtm_uid    RTM UID
++   * @param[in] msg_id     Identify one message
++   * @param[in] error_code Error code number
++   *                       - 0 : success
++   *                       - 1 : failure
++   */
++  void (*on_send_rtm_data_result)(const char *rtm_uid, uint32_t msg_id, rtm_msg_state_e state);
++} agora_rtm_handler_t;
++
++/**
++ * Login agora RTM service
++ * @param[in] rtm_uid   RTM user id (different from uid)
++ *                      Length should be less than 64 bytes
++ *                      Supported character scopes are:
++ *                      - The 26 lowercase English letters: a to z
++ *                      - The 26 uppercase English letters: A to Z
++ *                      - The 10 numbers: 0 to 9
++ *                      - The space
++ *                      - "!", "#", "$", "%", "&", "(", ")", "+", "-", ":",
++ *                        ";", "<", "=", ".", ">", "?", "@", "[", "]", "^",
++ *                        "_", " {", "}", "|", "~", ","
++* @param[in] rtm_token  RTM token string generated by the token server (different from RTC token)
++ *                      - if token authorization is enabled on developer website, it should be set correctly
++ *                      - else token can be set as `NULL`
++ * @param[in] handler   A set of callback that handles Agora RTM events
++ *
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_login_rtm(const char *rtm_uid, const char *rtm_token,
++                                             const agora_rtm_handler_t *handler);
++
++/**
++ * Logout agora RTM service
++ *
++ * @return
++ * - = 0: Success
++ * - < 0: Failure
++ */
++
++extern __agora_api__ int agora_rtc_logout_rtm(void);
++
++/**
++ * Send data through Real-time Messaging (RTM) mechanism, which is a stable and reliable data channel
++ * @note RTM channel is not available by default, unless login success and callback `on_rtm_event`
++         is triggered. The sending speed allowed is limited to 60 messages per second (60qps)
++ *
++ * @param[in] rtm_uid     RTM UID
++ * @param[in] msg     Message to send
++ * @param[in] msg_len Length of the message(max size: 31KB)
++ * @param[in] msg_id Identify the message sent
++ *
++ * @return:
++ * - = 0: Success
++ * - < 0: Failure
++ */
++extern __agora_api__ int agora_rtc_send_rtm_data(const char *rtm_uid, const void *msg, size_t msg_len, uint32_t msg_id);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* __AGORA_RTC_API_H__ */
+diff --git a/components/agora_iot_sdk/libs/.gitignore b/components/agora_iot_sdk/libs/.gitignore
+new file mode 100644
+index 0000000..e470089
+--- /dev/null
++++ b/components/agora_iot_sdk/libs/.gitignore
+@@ -0,0 +1,3 @@
++# Agora IoT SDK prebuilt libraries are not committed; download them per
++# components/agora_iot_sdk/README.md.
++*.a
+diff --git a/components/app_config/app_config.c b/components/app_config/app_config.c
+index 6f2a81e..d8291f8 100644
+--- a/components/app_config/app_config.c
++++ b/components/app_config/app_config.c
+@@ -68,6 +68,10 @@ typedef struct {
+ #define APP_DEFAULT_ASR_LANGUAGE_HINT        "zh"
+ #define APP_DEFAULT_ASR_MODEL                "device-asr"
+ #define APP_DEFAULT_ASR_ENDPOINT             ""
++#define APP_DEFAULT_AGORA_APP_ID             ""
++#define APP_DEFAULT_AGORA_TOKEN              ""
++#define APP_DEFAULT_AGORA_CHANNEL            "mosaico-voice"
++#define APP_DEFAULT_AGORA_UID                "0"
+ #define APP_DEFAULT_ENABLED_CAP_GROUPS       ""
+ #define APP_DEFAULT_LLM_VISIBLE_CAP_GROUPS   ""
+ #define APP_DEFAULT_ENABLED_LUA_MODULES      ""
+@@ -115,6 +119,10 @@ static const app_config_field_t s_fields[] = {
+     APP_CONFIG_FIELD(asr_language_hint, "asr_language", APP_DEFAULT_ASR_LANGUAGE_HINT),
+     APP_CONFIG_FIELD(asr_model, "asr_model", APP_DEFAULT_ASR_MODEL),
+     APP_CONFIG_FIELD(asr_endpoint, "asr_endpoint", APP_DEFAULT_ASR_ENDPOINT),
++    APP_CONFIG_FIELD(agora_app_id, "agora_app_id", APP_DEFAULT_AGORA_APP_ID),
++    APP_CONFIG_FIELD(agora_token, "agora_token", APP_DEFAULT_AGORA_TOKEN),
++    APP_CONFIG_FIELD(agora_channel, "agora_channel", APP_DEFAULT_AGORA_CHANNEL),
++    APP_CONFIG_FIELD(agora_uid, "agora_uid", APP_DEFAULT_AGORA_UID),
+     APP_CONFIG_FIELD(enabled_cap_groups, "en_cap_groups", APP_DEFAULT_ENABLED_CAP_GROUPS),
+     APP_CONFIG_FIELD(llm_visible_cap_groups, "vis_cap_groups", APP_DEFAULT_LLM_VISIBLE_CAP_GROUPS),
+     APP_CONFIG_FIELD(enabled_lua_modules, "en_lua_mods", APP_DEFAULT_ENABLED_LUA_MODULES),
+diff --git a/components/app_config/include/app_config.h b/components/app_config/include/app_config.h
+index 018af4a..8459288 100644
+--- a/components/app_config/include/app_config.h
++++ b/components/app_config/include/app_config.h
+@@ -61,6 +61,10 @@ typedef struct {
+     char asr_language_hint[32];
+     char asr_model[64];
+     char asr_endpoint[APP_CONFIG_STR_LEN];
++    char agora_app_id[APP_CONFIG_STR_LEN];
++    char agora_token[APP_CONFIG_STR_LEN];
++    char agora_channel[64];
++    char agora_uid[16];
+     char enabled_cap_groups[APP_CONFIG_STR_LEN];
+     char llm_visible_cap_groups[APP_CONFIG_STR_LEN];
+     char enabled_lua_modules[APP_CONFIG_STR_LEN];
+diff --git a/components/asr_service/CMakeLists.txt b/components/asr_service/CMakeLists.txt
+index 973f5d1..165acc9 100644
+--- a/components/asr_service/CMakeLists.txt
++++ b/components/asr_service/CMakeLists.txt
+@@ -13,3 +13,18 @@ idf_component_register(
+         esp_websocket_client
+         cjson
+ )
++
++if(CONFIG_ASR_SERVICE_ENABLE_AGORA)
++    # Agora provider sources + vendored SDK. The agora_iot_sdk component
++    # registers the prebuilt libraries on its own target INTERFACE side, so
++    # a plain requires-link is sufficient here.
++    target_sources(${component_lib} PRIVATE "src/asr_provider_agora.c")
++    idf_component_get_property(agora_dir agora_iot_sdk COMPONENT_DIR)
++    if(agora_dir)
++        target_include_directories(${component_lib} PRIVATE "${agora_dir}/include")
++    endif()
++    idf_component_get_property(agora_lib agora_iot_sdk COMPONENT_LIB)
++    if(agora_lib)
++        target_link_libraries(${component_lib} PRIVATE ${agora_lib})
++    endif()
++endif()
+diff --git a/components/asr_service/Kconfig b/components/asr_service/Kconfig
+new file mode 100644
+index 0000000..61208c2
+--- /dev/null
++++ b/components/asr_service/Kconfig
+@@ -0,0 +1,13 @@
++menu "ASR Service"
++
++    config ASR_SERVICE_ENABLE_AGORA
++        bool "Enable Agora RTC ASR provider"
++        default n
++        help
++            Compile the Agora RTC transport provider (asr_provider_agora.c) and
++            link the vendored agora_iot_sdk component. When disabled the stock
++            Qwen/DashScope provider is used and no Agora code is built.
++            Requires the Agora IoT SDK static libraries in
++            components/agora_iot_sdk/libs/.
++
++endmenu
+diff --git a/components/asr_service/idf_component.yml b/components/asr_service/idf_component.yml
+index 7b2aa1f..f331572 100644
+--- a/components/asr_service/idf_component.yml
++++ b/components/asr_service/idf_component.yml
+@@ -7,4 +7,4 @@ dependencies:
+   espressif/cjson: ^1.7.19
+   espressif/esp_websocket_client: ^1.6.1
+ description: Realtime ASR service built on audio_hub capture
+-version: 0.1.0
++version: 0.2.0
+diff --git a/components/asr_service/include/asr_service.h b/components/asr_service/include/asr_service.h
+index ed154a4..76414be 100644
+--- a/components/asr_service/include/asr_service.h
++++ b/components/asr_service/include/asr_service.h
+@@ -26,6 +26,9 @@ typedef struct asr_service_t *asr_service_handle_t;
+ /** Realtime ASR wire protocol. Where to connect is chosen by `endpoint_provider`. */
+ typedef enum {
+     ASR_SERVICE_PROVIDER_QWEN = 0,
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++    ASR_SERVICE_PROVIDER_AGORA,
++#endif
+ } asr_service_provider_t;
+ 
+ typedef enum {
+@@ -64,6 +67,12 @@ typedef struct {
+      * 0 uses the default. Queue exhaustion stops ASR with an explicit error
+      * instead of silently overwriting audio. */
+     uint32_t prebuffer_ms;
++    /* Agora transport credentials; read when provider is
++     * ASR_SERVICE_PROVIDER_AGORA and CONFIG_ASR_SERVICE_ENABLE_AGORA is on.
++     * `endpoint` doubles as the App ID and `api_key` as the token for the
++     * Agora provider, so the claw_endpoint credential plumbing stays intact. */
++    const char *agora_channel;
++    uint32_t agora_uid;
+ } asr_service_config_t;
+ 
+ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_handle_t *ret_handle);
+diff --git a/components/asr_service/src/asr_provider.h b/components/asr_service/src/asr_provider.h
+index c84d175..ff848b5 100644
+--- a/components/asr_service/src/asr_provider.h
++++ b/components/asr_service/src/asr_provider.h
+@@ -41,6 +41,12 @@ typedef struct {
+     uint32_t send_timeout_ms;
+     asr_provider_result_cb_t result_cb;
+     void *result_user_ctx;
++    /* Agora transport credentials. NULL/0 selects defaults; only read by the
++     * Agora provider when CONFIG_ASR_SERVICE_ENABLE_AGORA is enabled. */
++    const char *agora_app_id;
++    const char *agora_token;
++    const char *agora_channel;
++    uint32_t agora_uid;
+ } asr_provider_config_t;
+ 
+ typedef struct {
+@@ -57,6 +63,10 @@ typedef struct {
+ 
+ const asr_provider_ops_t *asr_provider_qwen_ops(void);
+ 
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++const asr_provider_ops_t *asr_provider_agora_ops(void);
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/components/asr_service/src/asr_provider_agora.c b/components/asr_service/src/asr_provider_agora.c
+new file mode 100644
+index 0000000..b4bf246
+--- /dev/null
++++ b/components/asr_service/src/asr_provider_agora.c
+@@ -0,0 +1,718 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "asr_provider.h"
++
++#include <stdio.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "cJSON.h"
++#include "esp_log.h"
++#include "esp_random.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/event_groups.h"
++#include "freertos/semphr.h"
++#include "freertos/task.h"
++
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++
++#include "agora_rtc_api.h"
++
++static const char *TAG = "asr_agora";
++
++#define AGORA_ASR_JOIN_TIMEOUT_MS_DEFAULT 15000
++#define AGORA_ASR_APP_ID_LEN              64
++#define AGORA_ASR_TOKEN_LEN               512
++#define AGORA_ASR_CHANNEL_LEN             (AGORA_RTC_CHANNEL_NAME_MAX_LEN + 1)
++#define AGORA_ASR_TRANSCRIPT_MAX          4096
++
++/**
++ * Transport contract with the AI peer sharing the Agora channel:
++ *
++ *   device -> peer : raw mic PCM frames (AUDIO_DATA_TYPE_PCM, 16 kHz mono,
++ *                    20 ms), the SDK encodes them with its built-in OPUS.
++ *                    On finish: {"type":"asr_finish"} data-stream message.
++ *   peer -> device : data-stream or RTM JSON messages
++ *                    {"type":"asr_partial","text":"<utterance so far>"}
++ *                    {"type":"asr_final","text":"<complete utterance>"}
++ *                    {"type":"asr_error","message":"<why>"}
++ *
++ * Text snapshots are replace-only: each message carries the full utterance
++ * seen so far, matching the upper layers' expectations (same contract the
++ * Qwen provider satisfies by composing sentence results).
++ */
++#define AGORA_ASR_MSG_PARTIAL "asr_partial"
++#define AGORA_ASR_MSG_FINAL   "asr_final"
++#define AGORA_ASR_MSG_ERROR   "asr_error"
++#define AGORA_ASR_MSG_FINISH  "asr_finish"
++
++typedef struct {
++    /* Configuration (copied at create). */
++    char app_id[AGORA_ASR_APP_ID_LEN];
++    char token[AGORA_ASR_TOKEN_LEN];
++    char channel[AGORA_ASR_CHANNEL_LEN];
++    uint32_t uid;
++    uint32_t join_timeout_ms;
++    asr_provider_result_cb_t result_cb;
++    void *result_user_ctx;
++    /* Runtime state. */
++    connection_id_t conn_id;
++    EventGroupHandle_t events;
++    SemaphoreHandle_t lock;
++    volatile bool sdk_initialized;
++    volatile bool connection_created;
++    volatile bool joined;
++    volatile bool stream_ready;
++    volatile bool finish_requested;
++    volatile bool connection_lost;
++    volatile esp_err_t last_error;
++    /* Latest transcript snapshot (replace-only, owned). */
++    char *transcript;
++    volatile bool have_final;
++    volatile bool rtm_ready;
++    char rtm_uid[64];
++    /* Data stream used for control messages; created once per connection
++     * (the SDK allows only five streams per connection lifecycle). */
++    volatile int control_stream_id;
++} asr_agora_t;
++
++#define AGORA_ASR_EVT_JOINED    BIT0
++#define AGORA_ASR_EVT_JOIN_FAIL BIT1
++#define AGORA_ASR_EVT_CONN_LOST BIT2
++
++/* Single live instance: asr_service owns at most one provider instance and
++ * the Agora IoT SDK callbacks carry no user pointer. */
++static asr_agora_t *s_agora_instance = NULL;
++
++static void agora_disconnect(asr_provider_handle_t handle);
++static void agora_delete(asr_provider_handle_t handle);
++
++static asr_agora_t *instance(void)
++{
++    return s_agora_instance;
++}
++
++static void agora_result_publish(asr_agora_t *agora, bool final)
++{
++    if (!agora->result_cb) {
++        return;
++    }
++    xSemaphoreTake(agora->lock, portMAX_DELAY);
++    char *copy = NULL;
++    if (agora->transcript) {
++        copy = strdup(agora->transcript);
++    } else {
++        copy = strdup("");
++    }
++    xSemaphoreGive(agora->lock);
++    if (!copy) {
++        return;
++    }
++    agora->result_cb(agora, final ? ASR_PROVIDER_RESULT_FINAL
++                                  : ASR_PROVIDER_RESULT_PARTIAL,
++                     copy, agora->result_user_ctx);
++    free(copy);
++}
++
++static void agora_apply_message(asr_agora_t *agora, const char *type,
++                                const char *text, const char *message)
++{
++    if (!type) {
++        return;
++    }
++    if (strcmp(type, AGORA_ASR_MSG_PARTIAL) == 0 && text) {
++        xSemaphoreTake(agora->lock, portMAX_DELAY);
++        free(agora->transcript);
++        agora->transcript = strdup(text);
++        xSemaphoreGive(agora->lock);
++        agora_result_publish(agora, false);
++    } else if (strcmp(type, AGORA_ASR_MSG_FINAL) == 0 && text) {
++        xSemaphoreTake(agora->lock, portMAX_DELAY);
++        free(agora->transcript);
++        agora->transcript = strdup(text);
++        agora->have_final = true;
++        xSemaphoreGive(agora->lock);
++        agora_result_publish(agora, true);
++    } else if (strcmp(type, AGORA_ASR_MSG_ERROR) == 0) {
++        ESP_LOGW(TAG, "peer ASR error: %s", message ? message : "unknown");
++        agora->last_error = ESP_FAIL;
++    }
++}
++
++/* ------------------------- Agora SDK event handlers ------------------------ */
++
++static void on_join_channel_success(connection_id_t conn_id, uint32_t uid, int elapsed_ms)
++{
++    (void)conn_id;
++    (void)uid;
++    asr_agora_t *agora = instance();
++    if (!agora) {
++        return;
++    }
++    ESP_LOGI(TAG, "joined Agora channel in %d ms", elapsed_ms);
++    agora->joined = true;
++    agora->stream_ready = true;
++    agora->last_error = ESP_OK;
++    xEventGroupSetBits(agora->events, AGORA_ASR_EVT_JOINED);
++}
++
++static void on_connection_lost(connection_id_t conn_id)
++{
++    (void)conn_id;
++    asr_agora_t *agora = instance();
++    if (!agora) {
++        return;
++    }
++    ESP_LOGW(TAG, "Agora connection lost");
++    agora->joined = false;
++    agora->stream_ready = false;
++    agora->connection_lost = true;
++    agora->last_error = ESP_ERR_INVALID_STATE;
++    xEventGroupSetBits(agora->events, AGORA_ASR_EVT_CONN_LOST);
++}
++
++static void on_reconnecting(connection_id_t conn_id)
++{
++    (void)conn_id;
++    asr_agora_t *agora = instance();
++    if (!agora) {
++        return;
++    }
++    ESP_LOGW(TAG, "Agora reconnecting");
++    agora->stream_ready = false;
++}
++
++static void on_rejoin_channel_success(connection_id_t conn_id, uint32_t uid, int elapsed_ms)
++{
++    (void)conn_id;
++    (void)uid;
++    (void)elapsed_ms;
++    asr_agora_t *agora = instance();
++    if (agora) {
++        agora->stream_ready = true;
++        agora->connection_lost = false;
++    }
++}
++
++static void on_error(connection_id_t conn_id, int code, const char *msg)
++{
++    (void)conn_id;
++    asr_agora_t *agora = instance();
++    if (!agora) {
++        return;
++    }
++    ESP_LOGE(TAG, "Agora error %d (%s): %s", code, agora_rtc_err_2_str(code),
++             msg ? msg : "");
++    /* Auth-class errors fail the pending join immediately. */
++    if (code == ERR_INVALID_APP_ID || code == ERR_INVALID_TOKEN ||
++        code == ERR_TOKEN_EXPIRED ||
++        code == ERR_DYNAMIC_TOKEN_BUT_USE_STATIC_KEY) {
++        agora->last_error = ESP_ERR_INVALID_STATE;
++        xEventGroupSetBits(agora->events, AGORA_ASR_EVT_JOIN_FAIL);
++    } else if (!agora->joined) {
++        agora->last_error = ESP_FAIL;
++        xEventGroupSetBits(agora->events, AGORA_ASR_EVT_JOIN_FAIL);
++    }
++}
++
++static void on_license_validation_failure(connection_id_t conn_id, int error)
++{
++    (void)conn_id;
++    ESP_LOGE(TAG, "Agora license validation failure: %d", error);
++    asr_agora_t *agora = instance();
++    if (agora) {
++        agora->last_error = ESP_ERR_NOT_SUPPORTED;
++        xEventGroupSetBits(agora->events, AGORA_ASR_EVT_JOIN_FAIL);
++    }
++}
++
++static void on_stream_message(connection_id_t conn_id, uint32_t uid, int stream_id,
++                              const char *data, size_t length, uint64_t sent_ts)
++{
++    (void)conn_id;
++    (void)stream_id;
++    (void)sent_ts;
++    asr_agora_t *agora = instance();
++    if (!agora || !data || length == 0) {
++        return;
++    }
++
++    char *json = malloc(length + 1);
++    if (!json) {
++        return;
++    }
++    memcpy(json, data, length);
++    json[length] = '\0';
++
++    cJSON *root = cJSON_Parse(json);
++    free(json);
++    if (!root) {
++        ESP_LOGW(TAG, "invalid transcript json from uid %u", (unsigned)uid);
++        return;
++    }
++    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(root, "type"));
++    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(root, "text"));
++    const char *message = cJSON_GetStringValue(cJSON_GetObjectItem(root, "message"));
++    agora_apply_message(agora, type, text, message);
++    cJSON_Delete(root);
++}
++
++static void on_rtm_data(const char *rtm_uid, const void *msg, size_t msg_len)
++{
++    (void)rtm_uid;
++    asr_agora_t *agora = instance();
++    if (!agora || !msg || msg_len == 0) {
++        return;
++    }
++
++    char *json = malloc(msg_len + 1);
++    if (!json) {
++        return;
++    }
++    memcpy(json, msg, msg_len);
++    json[msg_len] = '\0';
++
++    cJSON *root = cJSON_Parse(json);
++    free(json);
++    if (!root) {
++        return;
++    }
++    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(root, "type"));
++    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(root, "text"));
++    const char *message = cJSON_GetStringValue(cJSON_GetObjectItem(root, "message"));
++    agora_apply_message(agora, type, text, message);
++    cJSON_Delete(root);
++}
++
++static void on_rtm_event(const char *rtm_uid, rtm_event_type_e event_type,
++                         rtm_err_code_e err_code)
++{
++    (void)rtm_uid;
++    if (event_type == RTM_EVENT_TYPE_LOGIN) {
++        ESP_LOGI(TAG, "RTM login result: %d", (int)err_code);
++        /* RTM is a convenience path; data stream works without it. */
++    }
++}
++
++/* Unused callbacks; the handler struct requires them. */
++static void on_user_joined(connection_id_t conn_id, uint32_t uid, int elapsed_ms)
++{
++    (void)conn_id; (void)uid; (void)elapsed_ms;
++}
++static void on_user_offline(connection_id_t conn_id, uint32_t uid, int reason)
++{
++    (void)conn_id; (void)uid; (void)reason;
++}
++static void on_user_mute_audio(connection_id_t conn_id, uint32_t uid, bool muted)
++{
++    (void)conn_id; (void)uid; (void)muted;
++}
++static void on_user_mute_video(connection_id_t conn_id, uint32_t uid, bool muted)
++{
++    (void)conn_id; (void)uid; (void)muted;
++}
++static void on_audio_data(connection_id_t conn_id, uint32_t uid, uint16_t sent_ts,
++                          const void *data_ptr, size_t data_len,
++                          const audio_frame_info_t *info_ptr)
++{
++    (void)conn_id; (void)uid; (void)sent_ts; (void)data_ptr; (void)data_len; (void)info_ptr;
++}
++static void on_mixed_audio_data(connection_id_t conn_id, const void *data_ptr,
++                                size_t data_len, const audio_frame_info_t *info_ptr)
++{
++    (void)conn_id; (void)data_ptr; (void)data_len; (void)info_ptr;
++}
++static void on_video_data(connection_id_t conn_id, uint32_t uid, uint16_t sent_ts,
++                          const void *data_ptr, size_t data_len,
++                          const video_frame_info_t *info_ptr)
++{
++    (void)conn_id; (void)uid; (void)sent_ts; (void)data_ptr; (void)data_len; (void)info_ptr;
++}
++static void on_target_bitrate_changed(connection_id_t conn_id, uint32_t target_bps)
++{
++    (void)conn_id; (void)target_bps;
++}
++static void on_key_frame_gen_req(connection_id_t conn_id, uint32_t uid,
++                                 video_stream_type_e stream_type)
++{
++    (void)conn_id; (void)uid; (void)stream_type;
++}
++static void on_rtc_stats(connection_id_t conn_id, rtc_stats_t stats)
++{
++    (void)conn_id; (void)stats;
++}
++static void on_token_privilege_will_expire(connection_id_t conn_id, const char *token)
++{
++    (void)conn_id; (void)token;
++    ESP_LOGW(TAG, "Agora token is about to expire; update the token in settings");
++}
++static void on_packet_incoming(packet_type_e packet_type, packet_info_t *pkt_info)
++{
++    (void)packet_type; (void)pkt_info;
++}
++static void on_packet_outgoing(packet_type_e packet_type, packet_info_t *pkt_info)
++{
++    (void)packet_type; (void)pkt_info;
++}
++
++static const agora_rtc_event_handler_t s_agora_handler = {
++    .on_join_channel_success = on_join_channel_success,
++    .on_reconnecting = on_reconnecting,
++    .on_connection_lost = on_connection_lost,
++    .on_rejoin_channel_success = on_rejoin_channel_success,
++    .on_license_validation_failure = on_license_validation_failure,
++    .on_error = on_error,
++    .on_user_joined = on_user_joined,
++    .on_user_offline = on_user_offline,
++    .on_user_mute_audio = on_user_mute_audio,
++    .on_user_mute_video = on_user_mute_video,
++    .on_audio_data = on_audio_data,
++    .on_mixed_audio_data = on_mixed_audio_data,
++    .on_video_data = on_video_data,
++    .on_target_bitrate_changed = on_target_bitrate_changed,
++    .on_key_frame_gen_req = on_key_frame_gen_req,
++    .on_rtc_stats = on_rtc_stats,
++    .on_token_privilege_will_expire = on_token_privilege_will_expire,
++    .on_stream_message = on_stream_message,
++    .on_packet_incoming = on_packet_incoming,
++    .on_packet_outgoing = on_packet_outgoing,
++};
++
++static const agora_rtm_handler_t s_agora_rtm_handler = {
++    .on_rtm_data = on_rtm_data,
++    .on_rtm_event = on_rtm_event,
++    .on_send_rtm_data_result = NULL,
++};
++
++/* ------------------------------ ops implementation ------------------------ */
++
++static esp_err_t agora_create(const asr_provider_config_t *config,
++                              asr_provider_handle_t *ret_handle)
++{
++    if (!config || !ret_handle) {
++        ESP_LOGE(TAG, "provider create args are invalid");
++        return ESP_ERR_INVALID_ARG;
++    }
++    *ret_handle = NULL;
++    if (s_agora_instance) {
++        ESP_LOGE(TAG, "only one Agora ASR provider instance is supported");
++        return ESP_ERR_INVALID_STATE;
++    }
++    if (!config->agora_app_id || !config->agora_app_id[0]) {
++        ESP_LOGE(TAG, "Agora app id is not configured");
++        return ESP_ERR_INVALID_STATE;
++    }
++    if (!config->agora_channel || !config->agora_channel[0]) {
++        ESP_LOGE(TAG, "Agora channel is not configured");
++        return ESP_ERR_INVALID_STATE;
++    }
++
++    asr_agora_t *agora = calloc(1, sizeof(*agora));
++    if (!agora) {
++        ESP_LOGE(TAG, "provider alloc failed");
++        return ESP_ERR_NO_MEM;
++    }
++
++    strlcpy(agora->app_id, config->agora_app_id, sizeof(agora->app_id));
++    strlcpy(agora->token, config->agora_token ? config->agora_token : "",
++            sizeof(agora->token));
++    strlcpy(agora->channel, config->agora_channel, sizeof(agora->channel));
++    /* uid 0 lets the SDK assign one; a configured uid must be stable per device. */
++    agora->uid = config->agora_uid;
++    agora->join_timeout_ms = config->connect_timeout_ms
++                                 ? config->connect_timeout_ms
++                                 : AGORA_ASR_JOIN_TIMEOUT_MS_DEFAULT;
++    agora->result_cb = config->result_cb;
++    agora->result_user_ctx = config->result_user_ctx;
++    agora->conn_id = CONNECTION_ID_INVALID;
++    agora->control_stream_id = -1;
++    agora->last_error = ESP_OK;
++
++    agora->events = xEventGroupCreate();
++    agora->lock = xSemaphoreCreateMutex();
++    if (!agora->events || !agora->lock) {
++        ESP_LOGE(TAG, "provider runtime alloc failed");
++        agora_delete(agora);
++        return ESP_ERR_NO_MEM;
++    }
++
++    s_agora_instance = agora;
++    *ret_handle = agora;
++    return ESP_OK;
++}
++
++static esp_err_t agora_connect(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        ESP_LOGE(TAG, "connect handle is invalid");
++        return ESP_ERR_INVALID_ARG;
++    }
++    if (agora->joined) {
++        return ESP_OK;
++    }
++
++    xEventGroupClearBits(agora->events,
++                         AGORA_ASR_EVT_JOINED | AGORA_ASR_EVT_JOIN_FAIL |
++                         AGORA_ASR_EVT_CONN_LOST);
++    agora->connection_lost = false;
++    agora->last_error = ESP_OK;
++
++    /* 1. SDK init is once-per-process. */
++    if (!agora->sdk_initialized) {
++        rtc_service_option_t option = {0};
++        option.area_code = AREA_CODE_GLOB;
++        option.log_cfg.log_disable = false;
++        option.log_cfg.log_level = RTC_LOG_WARNING;
++        strlcpy(option.product_id, "mosaico-claw", sizeof(option.product_id));
++        int rc = agora_rtc_init(agora->app_id, &s_agora_handler, &option);
++        if (rc != 0) {
++            ESP_LOGE(TAG, "agora_rtc_init failed: %d (%s)", rc,
++                     agora_rtc_err_2_str(rc));
++            agora->last_error = ESP_FAIL;
++            return ESP_FAIL;
++        }
++        agora->sdk_initialized = true;
++    }
++
++    /* 2. Connection object per provider instance. */
++    if (!agora->connection_created) {
++        int rc = agora_rtc_create_connection(&agora->conn_id);
++        if (rc != 0) {
++            ESP_LOGE(TAG, "create_connection failed: %d", rc);
++            agora->last_error = ESP_FAIL;
++            return ESP_FAIL;
++        }
++        agora->connection_created = true;
++    }
++
++    /* 3. Join; token may be NULL when the Agora project has token auth off. */
++    rtc_channel_options_t channel_options = {0};
++    channel_options.auto_subscribe_audio = true;
++    channel_options.auto_subscribe_video = false;
++    channel_options.enable_audio_jitter_buffer = true;
++    channel_options.audio_codec_opt.audio_codec_type = AUDIO_CODEC_TYPE_OPUS;
++    channel_options.audio_codec_opt.pcm_sample_rate = ASR_PROVIDER_SAMPLE_RATE;
++    channel_options.audio_codec_opt.pcm_channel_num = ASR_PROVIDER_CHANNELS;
++    channel_options.audio_codec_opt.pcm_duration = 20;
++    channel_options.audio_process_opt.enable_audio_process = false;
++
++    const char *token = agora->token[0] ? agora->token : NULL;
++    int rc = agora_rtc_join_channel(agora->conn_id, agora->channel, agora->uid,
++                                    token, &channel_options);
++    if (rc != 0) {
++        ESP_LOGE(TAG, "join_channel failed: %d (%s)", rc, agora_rtc_err_2_str(rc));
++        agora->last_error = ESP_FAIL;
++        return ESP_FAIL;
++    }
++
++    EventBits_t bits = xEventGroupWaitBits(
++        agora->events,
++        AGORA_ASR_EVT_JOINED | AGORA_ASR_EVT_JOIN_FAIL | AGORA_ASR_EVT_CONN_LOST,
++        pdTRUE, pdFALSE, pdMS_TO_TICKS(agora->join_timeout_ms));
++    if (bits & AGORA_ASR_EVT_JOIN_FAIL) {
++        return agora->last_error != ESP_OK ? agora->last_error : ESP_FAIL;
++    }
++    if (bits & AGORA_ASR_EVT_CONN_LOST) {
++        return agora->last_error != ESP_OK ? agora->last_error : ESP_ERR_INVALID_STATE;
++    }
++    if (!(bits & AGORA_ASR_EVT_JOINED)) {
++        ESP_LOGE(TAG, "channel join timed out after %u ms",
++                 (unsigned)agora->join_timeout_ms);
++        return ESP_ERR_TIMEOUT;
++    }
++
++    /* 4. RTM login so the AI peer can address the device by uid. Best effort:
++     * the peer may deliver transcripts via data streams instead. */
++    snprintf(agora->rtm_uid, sizeof(agora->rtm_uid), "dev%u",
++             (unsigned)(agora->uid ? agora->uid : 1));
++    rc = agora_rtc_login_rtm(agora->rtm_uid, token, &s_agora_rtm_handler);
++    if (rc != 0) {
++        ESP_LOGW(TAG, "RTM login rejected (%d); transcripts may use data stream", rc);
++    }
++
++    ESP_LOGI(TAG, "Agora ASR transport ready (channel=%s)", agora->channel);
++    return ESP_OK;
++}
++
++static esp_err_t agora_start_stream(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        return ESP_ERR_INVALID_ARG;
++    }
++    if (!agora->joined || !agora->stream_ready) {
++        ESP_LOGE(TAG, "start stream before channel is ready");
++        return ESP_ERR_INVALID_STATE;
++    }
++    xSemaphoreTake(agora->lock, portMAX_DELAY);
++    free(agora->transcript);
++    agora->transcript = NULL;
++    agora->have_final = false;
++    xSemaphoreGive(agora->lock);
++    agora->finish_requested = false;
++    agora->last_error = ESP_OK;
++    return ESP_OK;
++}
++
++static esp_err_t agora_send_audio(asr_provider_handle_t handle,
++                                  const uint8_t *data, size_t len)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora || !data) {
++        return ESP_ERR_INVALID_ARG;
++    }
++    if (len == 0) {
++        return ESP_OK;
++    }
++    if (!agora->stream_ready) {
++        ESP_LOGE(TAG, "audio send before stream is ready");
++        return ESP_ERR_INVALID_STATE;
++    }
++    /* 16 kHz mono s16le PCM; the SDK encodes with its built-in OPUS codec. */
++    audio_frame_info_t info = {
++        .data_type = AUDIO_DATA_TYPE_PCM,
++    };
++    int rc = agora_rtc_send_audio_data(agora->conn_id, data, len, &info);
++    if (rc != 0) {
++        ESP_LOGE(TAG, "send_audio_data failed: %d (%s)", rc,
++                 agora_rtc_err_2_str(rc));
++        return ESP_FAIL;
++    }
++    return ESP_OK;
++}
++
++static bool agora_has_final_result(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        return false;
++    }
++    xSemaphoreTake(agora->lock, portMAX_DELAY);
++    const bool have_final = agora->have_final;
++    xSemaphoreGive(agora->lock);
++    return have_final;
++}
++
++static esp_err_t agora_finish_stream(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        return ESP_ERR_INVALID_ARG;
++    }
++    if (!agora->joined) {
++        return ESP_ERR_INVALID_STATE;
++    }
++    /* Tell the AI peer the utterance is complete; it answers with asr_final. */
++    agora->finish_requested = true;
++    const char *json = "{\"type\":\"" AGORA_ASR_MSG_FINISH "\"}";
++    if (agora->control_stream_id < 0) {
++        int stream_id = 0;
++        if (agora_rtc_create_data_stream(agora->conn_id, &stream_id, true, true) == 0) {
++            agora->control_stream_id = stream_id;
++        } else {
++            ESP_LOGW(TAG, "control data stream creation failed");
++        }
++    }
++    if (agora->control_stream_id >= 0 &&
++        agora_rtc_send_stream_message(agora->conn_id, agora->control_stream_id,
++                                      json, strlen(json)) != 0) {
++        ESP_LOGW(TAG, "finish signal via data stream failed");
++        return ESP_FAIL;
++    }
++    return ESP_OK;
++}
++
++static esp_err_t agora_get_final_text(asr_provider_handle_t handle, char *text,
++                                      size_t text_size)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora || !text || text_size == 0) {
++        return ESP_ERR_INVALID_ARG;
++    }
++    text[0] = '\0';
++    xSemaphoreTake(agora->lock, portMAX_DELAY);
++    if (!agora->transcript || !agora->transcript[0]) {
++        xSemaphoreGive(agora->lock);
++        return ESP_ERR_NOT_FOUND;
++    }
++    const size_t len = strlen(agora->transcript);
++    if (len >= text_size) {
++        memcpy(text, agora->transcript, text_size - 1);
++        text[text_size - 1] = '\0';
++        xSemaphoreGive(agora->lock);
++        return ESP_ERR_INVALID_SIZE;
++    }
++    memcpy(text, agora->transcript, len + 1);
++    xSemaphoreGive(agora->lock);
++    return ESP_OK;
++}
++
++static void agora_disconnect(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        return;
++    }
++    if (agora->joined) {
++        (void)agora_rtc_leave_channel(agora->conn_id);
++        agora->joined = false;
++        agora->stream_ready = false;
++    }
++    if (agora->rtm_ready) {
++        (void)agora_rtc_logout_rtm();
++        agora->rtm_ready = false;
++    }
++    xEventGroupClearBits(agora->events,
++                         AGORA_ASR_EVT_JOINED | AGORA_ASR_EVT_JOIN_FAIL |
++                         AGORA_ASR_EVT_CONN_LOST);
++}
++
++static void agora_delete(asr_provider_handle_t handle)
++{
++    asr_agora_t *agora = (asr_agora_t *)handle;
++    if (!agora) {
++        return;
++    }
++    agora_disconnect(agora);
++    if (agora->connection_created) {
++        (void)agora_rtc_destroy_connection(agora->conn_id);
++        agora->connection_created = false;
++        agora->control_stream_id = -1;
++    }
++    if (s_agora_instance == agora) {
++        s_agora_instance = NULL;
++    }
++    free(agora->transcript);
++    if (agora->lock) {
++        vSemaphoreDelete(agora->lock);
++    }
++    if (agora->events) {
++        vEventGroupDelete(agora->events);
++    }
++    free(agora);
++}
++
++static const asr_provider_ops_t s_agora_ops = {
++    .create = agora_create,
++    .connect = agora_connect,
++    .start_stream = agora_start_stream,
++    .send_audio = agora_send_audio,
++    .has_final_result = agora_has_final_result,
++    .finish_stream = agora_finish_stream,
++    .get_final_text = agora_get_final_text,
++    .disconnect = agora_disconnect,
++    .delete = agora_delete,
++};
++
++const asr_provider_ops_t *asr_provider_agora_ops(void)
++{
++    return &s_agora_ops;
++}
++
++#endif /* CONFIG_ASR_SERVICE_ENABLE_AGORA */
+diff --git a/components/asr_service/src/asr_service.c b/components/asr_service/src/asr_service.c
+index 89209ca..eaf7cac 100644
+--- a/components/asr_service/src/asr_service.c
++++ b/components/asr_service/src/asr_service.c
+@@ -203,11 +203,31 @@ static esp_err_t copy_optional_string(char *dst, size_t dst_size, const char *sr
+     return ESP_OK;
+ }
+ 
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++#define ASR_SERVICE_HAS_AGORA_PROVIDER 1
++#else
++#define ASR_SERVICE_HAS_AGORA_PROVIDER 0
++#endif
++
++static bool provider_is_agora(const asr_service_config_t *config)
++{
++#if ASR_SERVICE_HAS_AGORA_PROVIDER
++    return config->provider == ASR_SERVICE_PROVIDER_AGORA;
++#else
++    (void)config;
++    return false;
++#endif
++}
++
+ static const asr_provider_ops_t *get_provider_ops(asr_service_provider_t provider)
+ {
+     switch (provider) {
+     case ASR_SERVICE_PROVIDER_QWEN:
+         return asr_provider_qwen_ops();
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++    case ASR_SERVICE_PROVIDER_AGORA:
++        return asr_provider_agora_ops();
++#endif
+     default:
+         return NULL;
+     }
+@@ -430,6 +450,7 @@ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_han
+         ESP_LOGE(TAG, "ASR provider is unsupported: %d", (int)config->provider);
+         return ESP_ERR_NOT_SUPPORTED;
+     }
++    const bool is_agora = provider_is_agora(config);
+ 
+     asr_service_handle_t service = calloc(1, sizeof(*service));
+     if (!service) {
+@@ -451,14 +472,17 @@ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_han
+     }
+ 
+     esp_err_t err = copy_optional_string(service->workspace_id, sizeof(service->workspace_id), config->workspace_id, "workspace_id");
+-    if (err == ESP_OK) err = copy_required_string(service->model, sizeof(service->model), str_or_default(config->model, ASR_SERVICE_DEFAULT_MODEL), "model");
++    if (err == ESP_OK && !is_agora) {
++        err = copy_required_string(service->model, sizeof(service->model), str_or_default(config->model, ASR_SERVICE_DEFAULT_MODEL), "model");
++    }
+     if (err == ESP_OK) {
+         err = copy_optional_string(service->language_hint,
+                                    sizeof(service->language_hint),
+                                    str_or_default(config->language_hint, ASR_SERVICE_DEFAULT_LANGUAGE_HINT),
+                                    "language_hint");
+     }
+-    if (err == ESP_OK) {
++    if (err == ESP_OK && !is_agora) {
++        /* HTTP/WebSocket providers go through the credential exchange. */
+         err = claw_endpoint_create(config->endpoint_provider,
+                                    &(claw_endpoint_config_t) {
+                                        .service = CLAW_ENDPOINT_SERVICE_ASR,
+@@ -469,6 +493,12 @@ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_han
+         if (err != ESP_OK) {
+             ESP_LOGE(TAG, "ASR endpoint create failed: %s", esp_err_to_name(err));
+         }
++    } else if (err == ESP_OK && is_agora) {
++        /* Agora is credential-exchange-free: main.c stores the App ID in
++         * `endpoint` and the RTC token in `api_key`; both are passed verbatim
++         * to the provider via asr_provider_config_t below. The endpoint stays
++         * NULL, which claw_endpoint_delete tolerates. */
++        service->endpoint = NULL;
+     }
+     if (err != ESP_OK) {
+         free(service);
+@@ -493,6 +523,7 @@ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_han
+         return ESP_ERR_NO_MEM;
+     }
+ 
++    const bool provider_is_agora_instance = is_agora;
+     asr_provider_config_t provider_config = {
+         .endpoint = service->endpoint,
+         .is_cancelled = provider_startup_cancelled,
+@@ -504,6 +535,12 @@ esp_err_t asr_service_create(const asr_service_config_t *config, asr_service_han
+         .send_timeout_ms = service->send_timeout_ms,
+         .result_cb = provider_result_cb,
+         .result_user_ctx = service,
++        .agora_app_id = provider_is_agora_instance
++                            ? str_or_default(config->endpoint, NULL)
++                            : NULL,
++        .agora_token = provider_is_agora_instance ? config->api_key : NULL,
++        .agora_channel = provider_is_agora_instance ? config->agora_channel : NULL,
++        .agora_uid = provider_is_agora_instance ? config->agora_uid : 0,
+     };
+     err = service->provider_ops->create(&provider_config, &service->provider);
+     if (err != ESP_OK) {
+diff --git a/components/http_server/frontend_source/src/api/client.ts b/components/http_server/frontend_source/src/api/client.ts
+index e042d97..adf6b27 100644
+--- a/components/http_server/frontend_source/src/api/client.ts
++++ b/components/http_server/frontend_source/src/api/client.ts
+@@ -31,6 +31,10 @@ export type AppConfig = {
+   asr_language_hint: string;
+   asr_model: string;
+   asr_endpoint: string;
++  agora_app_id: string;
++  agora_token: string;
++  agora_channel: string;
++  agora_uid: string;
+   qq_app_id: string;
+   qq_app_secret: string;
+   qq_msg_type: string;
+@@ -58,6 +62,7 @@ export type ConfigGroup =
+   | 'wifi'
+   | 'llm'
+   | 'asr'
++  | 'agora'
+   | 'im'
+   | 'search'
+   | 'capabilities'
+@@ -91,6 +96,7 @@ export const GROUP_FIELDS: Record<ConfigGroup, (keyof AppConfig)[]> = {
+     'asr_model',
+     'asr_endpoint',
+   ],
++  agora: ['agora_app_id', 'agora_token', 'agora_channel', 'agora_uid'],
+   im: [
+     'qq_app_id',
+     'qq_app_secret',
+@@ -122,6 +128,7 @@ export const SECRET_CONFIG_FIELDS: readonly (keyof AppConfig)[] = [
+   'ap_password',
+   'llm_api_key',
+   'asr_api_key',
++  'agora_token',
+   'qq_app_secret',
+   'feishu_app_secret',
+   'tg_bot_token',
+diff --git a/components/http_server/frontend_source/src/i18n/en.ts b/components/http_server/frontend_source/src/i18n/en.ts
+index 069e96c..009aa1b 100644
+--- a/components/http_server/frontend_source/src/i18n/en.ts
++++ b/components/http_server/frontend_source/src/i18n/en.ts
+@@ -211,6 +211,12 @@ export const en = {
+   asrModel: 'ASR Model',
+   asrEndpoint: 'ASR WebSocket Endpoint',
+ 
++  agoraSection: 'Agora Voice Transport',
++  agoraAppId: 'Agora App ID (required for Agora provider)',
++  agoraToken: 'Agora RTC Token (server-minted, short-lived)',
++  agoraChannel: 'Agora Channel Name',
++  agoraUid: 'Agora UID (0 = auto-assign)',
++
+   sectionIm: 'Instant Messaging (IM)',
+   imAdd: 'Add',
+   imClearConf: 'Clear Config',
+diff --git a/components/http_server/frontend_source/src/i18n/zh-cn.ts b/components/http_server/frontend_source/src/i18n/zh-cn.ts
+index 3767cdf..61580dc 100644
+--- a/components/http_server/frontend_source/src/i18n/zh-cn.ts
++++ b/components/http_server/frontend_source/src/i18n/zh-cn.ts
+@@ -209,6 +209,12 @@ export const zhCn: Dict = {
+   asrModel: 'ASR 模型',
+   asrEndpoint: 'ASR WebSocket 地址',
+ 
++  agoraSection: 'Agora 语音通道',
++  agoraAppId: 'Agora App ID（agora 提供商必填）',
++  agoraToken: 'Agora RTC Token（服务端签发，短期有效）',
++  agoraChannel: 'Agora 频道名称',
++  agoraUid: 'Agora UID（0 = 自动分配）',
++
+   sectionIm: '即时通讯 (IM)',
+   imAdd: '添加',
+   imClearConf: '清空配置',
+diff --git a/components/http_server/frontend_source/src/pages/AsrPage.tsx b/components/http_server/frontend_source/src/pages/AsrPage.tsx
+index 0ac7c61..710d774 100644
+--- a/components/http_server/frontend_source/src/pages/AsrPage.tsx
++++ b/components/http_server/frontend_source/src/pages/AsrPage.tsx
+@@ -11,7 +11,7 @@ import { Button } from '../components/ui/Button';
+ import { t } from '../i18n';
+ import { pushToast } from '../state/toast';
+ 
+-type PresetKey = 'qwen' | 'trial';
++type PresetKey = 'qwen' | 'trial' | 'agora';
+ 
+ type AsrForm = {
+   asr_provider: string;
+@@ -21,15 +21,21 @@ type AsrForm = {
+   asr_language_hint: string;
+   asr_model: string;
+   asr_endpoint: string;
++  agora_app_id: string;
++  agora_token: string;
++  agora_channel: string;
++  agora_uid: string;
+ };
+ 
+-const PRESETS: Record<PresetKey, Omit<AsrForm, 'asr_api_key' | 'asr_workspace_id'>> = {
++const PRESETS: Record<PresetKey, Omit<AsrForm, 'asr_api_key' | 'asr_workspace_id' | 'agora_app_id' | 'agora_token'>> = {
+   qwen: {
+     asr_provider: 'qwen',
+     asr_endpoint_provider: 'static',
+     asr_language_hint: 'zh',
+     asr_model: 'fun-asr-realtime',
+     asr_endpoint: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
++    agora_channel: 'mosaico-voice',
++    agora_uid: '0',
+   },
+   trial: {
+     asr_provider: 'qwen',
+@@ -37,13 +43,24 @@ const PRESETS: Record<PresetKey, Omit<AsrForm, 'asr_api_key' | 'asr_workspace_id
+     asr_language_hint: 'zh',
+     asr_model: 'device-asr',
+     asr_endpoint: '',
++    agora_channel: 'mosaico-voice',
++    agora_uid: '0',
++  },
++  agora: {
++    asr_provider: 'agora',
++    asr_endpoint_provider: 'static',
++    asr_language_hint: 'zh',
++    asr_model: '',
++    asr_endpoint: '',
++    agora_channel: 'mosaico-voice',
++    agora_uid: '0',
+   },
+ };
+ 
+ export const AsrPage: Component = () => {
+   const tab = createConfigTab<AsrForm>({
+     tab: 'asr',
+-    groups: ['asr'],
++    groups: ['asr', 'agora'],
+     toForm: (config: Partial<AppConfig>) => ({
+       asr_provider: config.asr_provider ?? 'qwen',
+       asr_endpoint_provider: config.asr_endpoint_provider || 'static',
+@@ -52,6 +69,10 @@ export const AsrPage: Component = () => {
+       asr_language_hint: config.asr_language_hint ?? 'zh',
+       asr_model: config.asr_model ?? 'fun-asr-realtime',
+       asr_endpoint: config.asr_endpoint ?? '',
++      agora_app_id: config.agora_app_id ?? '',
++      agora_token: config.agora_token ?? '',
++      agora_channel: config.agora_channel ?? 'mosaico-voice',
++      agora_uid: config.agora_uid ?? '0',
+     }),
+     fromForm: (form) => ({
+       asr_provider: form.asr_provider.trim(),
+@@ -61,6 +82,10 @@ export const AsrPage: Component = () => {
+       asr_language_hint: form.asr_language_hint.trim(),
+       asr_model: form.asr_model.trim(),
+       asr_endpoint: form.asr_endpoint.trim(),
++      agora_app_id: form.agora_app_id.trim(),
++      agora_token: form.agora_token.trim(),
++      agora_channel: form.agora_channel.trim(),
++      agora_uid: form.agora_uid.trim(),
+     }),
+   });
+   const [validationError, setValidationError] = createSignal<string | null>(null);
+@@ -74,6 +99,10 @@ export const AsrPage: Component = () => {
+     void tab.form.asr_language_hint;
+     void tab.form.asr_model;
+     void tab.form.asr_endpoint;
++    void tab.form.agora_app_id;
++    void tab.form.agora_token;
++    void tab.form.agora_channel;
++    void tab.form.agora_uid;
+     setValidationError(null);
+   });
+ 
+@@ -87,19 +116,28 @@ export const AsrPage: Component = () => {
+     tab.setForm('asr_language_hint', preset.asr_language_hint);
+     tab.setForm('asr_model', preset.asr_model);
+     tab.setForm('asr_endpoint', preset.asr_endpoint);
++    tab.setForm('agora_channel', preset.agora_channel);
++    tab.setForm('agora_uid', preset.agora_uid);
+     setSelectedPreset(key);
+   };
+ 
+   const handleSave = async () => {
+     const required: Array<[string, string]> = [
+       [tab.form.asr_provider, t('asrProvider') as string],
+-      [tab.form.asr_model, t('asrModel') as string],
+     ];
+-    if (!tab.form.asr_endpoint_provider || tab.form.asr_endpoint_provider === 'static') {
++    if (tab.form.asr_provider === 'agora') {
+       required.push(
+-        [tab.form.asr_endpoint, t('asrEndpoint') as string],
+-        [tab.form.asr_api_key, t('asrApiKey') as string],
++        [tab.form.agora_app_id, t('agoraAppId') as string],
++        [tab.form.agora_channel, t('agoraChannel') as string],
+       );
++    } else {
++      required.push([tab.form.asr_model, t('asrModel') as string]);
++      if (!tab.form.asr_endpoint_provider || tab.form.asr_endpoint_provider === 'static') {
++        required.push(
++          [tab.form.asr_endpoint, t('asrEndpoint') as string],
++          [tab.form.asr_api_key, t('asrApiKey') as string],
++        );
++      }
+     }
+     const missing = required.filter(([value]) => !value.trim()).map(([, label]) => label);
+     if (missing.length > 0) {
+@@ -141,6 +179,14 @@ export const AsrPage: Component = () => {
+             >
+               {t('asrProviderTrial')}
+             </Button>
++            <Button
++              size="sm"
++              variant="secondary"
++              active={selectedPreset() === 'agora'}
++              onClick={() => applyPreset('agora')}
++            >
++              Agora
++            </Button>
+           </div>
+         </StaticConfigBlock>
+         <StaticConfigBlock title={t('asrSection') as string}>
+@@ -184,6 +230,31 @@ export const AsrPage: Component = () => {
+             />
+           </div>
+         </StaticConfigBlock>
++        <StaticConfigBlock title={t('agoraSection') as string}>
++          <div class="grid gap-3 sm:grid-cols-2 pt-2">
++            <TextInput
++              label={t('agoraAppId')}
++              value={tab.form.agora_app_id}
++              onInput={(event) => tab.setForm('agora_app_id', event.currentTarget.value)}
++            />
++            <TextInput
++              type="password"
++              label={t('agoraToken')}
++              value={tab.form.agora_token}
++              onInput={(event) => tab.setForm('agora_token', event.currentTarget.value)}
++            />
++            <TextInput
++              label={t('agoraChannel')}
++              value={tab.form.agora_channel}
++              onInput={(event) => tab.setForm('agora_channel', event.currentTarget.value)}
++            />
++            <TextInput
++              label={t('agoraUid')}
++              value={tab.form.agora_uid}
++              onInput={(event) => tab.setForm('agora_uid', event.currentTarget.value)}
++            />
++          </div>
++        </StaticConfigBlock>
+       </div>
+       <SavePanel
+         dirty={tab.dirty()}
+diff --git a/components/http_server/http_server_config_api.c b/components/http_server/http_server_config_api.c
+index 8b8c25e..4708498 100644
+--- a/components/http_server/http_server_config_api.c
++++ b/components/http_server/http_server_config_api.c
+@@ -63,6 +63,10 @@ static const config_field_def_t CONFIG_FIELDS[] = {
+     CONFIG_FIELD("asr",          asr_language_hint),
+     CONFIG_FIELD("asr",          asr_model),
+     CONFIG_FIELD("asr",          asr_endpoint),
++    CONFIG_FIELD("agora",        agora_app_id),
++    CONFIG_FIELD("agora",        agora_token),
++    CONFIG_FIELD("agora",        agora_channel),
++    CONFIG_FIELD("agora",        agora_uid),
+ 
+     CONFIG_FIELD("im",           qq_app_id),
+     CONFIG_FIELD("im",           qq_app_secret),
+@@ -199,6 +203,7 @@ static bool is_sensitive_config_field(const char *name)
+         "ap_password",
+         "llm_api_key",
+         "asr_api_key",
++        "agora_token",
+         "qq_app_secret",
+         "feishu_app_secret",
+         "tg_bot_token",
+diff --git a/main/main.c b/main/main.c
+index 677e7a2..a7f624a 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -129,7 +129,11 @@ static bool main_asr_config_changed(
+            strcmp(before->asr_workspace_id, after->asr_workspace_id) != 0 ||
+            strcmp(before->asr_language_hint, after->asr_language_hint) != 0 ||
+            strcmp(before->asr_model, after->asr_model) != 0 ||
+-           strcmp(before->asr_endpoint, after->asr_endpoint) != 0;
++           strcmp(before->asr_endpoint, after->asr_endpoint) != 0 ||
++           strcmp(before->agora_app_id, after->agora_app_id) != 0 ||
++           strcmp(before->agora_token, after->agora_token) != 0 ||
++           strcmp(before->agora_channel, after->agora_channel) != 0 ||
++           strcmp(before->agora_uid, after->agora_uid) != 0;
+ }
+ 
+ static esp_err_t main_set_asr_unavailable(
+@@ -163,11 +167,56 @@ static esp_err_t main_apply_asr_config(const app_config_t *config)
+     const char *endpoint = config->asr_endpoint[0] ? config->asr_endpoint
+                                                    : ASR_SERVICE_DEFAULT_ENDPOINT;
+ 
++    const bool agora_selected = config->asr_provider[0] &&
++                                strcmp(config->asr_provider, "agora") == 0;
++
+     if (config->asr_provider[0] &&
+-            strcmp(config->asr_provider, "qwen") != 0) {
++            strcmp(config->asr_provider, "qwen") != 0 && !agora_selected) {
+         err = main_set_asr_unavailable(
+             AI_CREATE_VOICE_READINESS_PROVIDER_ERROR,
+             ESP_ERR_NOT_SUPPORTED);
++    } else if (agora_selected) {
++#if CONFIG_ASR_SERVICE_ENABLE_AGORA
++        /* Agora transport: App ID -> `endpoint` slot, RTC token -> `api_key`
++         * slot (see asr_service.h), channel/uid from the agora_* config. */
++        if (!config->agora_app_id[0]) {
++            err = main_set_asr_unavailable(
++                AI_CREATE_VOICE_READINESS_DISABLED, ESP_ERR_NOT_SUPPORTED);
++        } else if (audio_hub_get_capture(&capture) != ESP_OK || capture == NULL) {
++            err = main_set_asr_unavailable(
++                AI_CREATE_VOICE_READINESS_AUDIO_ERROR, ESP_ERR_INVALID_STATE);
++        } else {
++            uint32_t agora_uid = 0;
++            if (config->agora_uid[0]) {
++                agora_uid = (uint32_t)strtoul(config->agora_uid, NULL, 10);
++            }
++            err = asr_service_create(&(asr_service_config_t) {
++                .capture = capture,
++                .provider = ASR_SERVICE_PROVIDER_AGORA,
++                .endpoint = config->agora_app_id,
++                .api_key = config->agora_token[0] ? config->agora_token : NULL,
++                .agora_channel = config->agora_channel[0]
++                                     ? config->agora_channel : "mosaico-voice",
++                .agora_uid = agora_uid,
++                .connect_timeout_ms = 15000,
++                .send_timeout_ms = 3000,
++                .prebuffer_ms = APP_ASR_PREBUFFER_MS,
++            }, &replacement);
++            if (err == ESP_OK) {
++                err = mosaic_ui_set_ai_create_asr(replacement);
++            } else {
++                ESP_LOGW(TAG, "Agora ASR service unavailable: %s",
++                         esp_err_to_name(err));
++                esp_err_t status_err = main_set_asr_unavailable(
++                    AI_CREATE_VOICE_READINESS_PROVIDER_ERROR, err);
++                err = status_err;
++            }
++        }
++#else
++        ESP_LOGW(TAG, "agora provider selected but CONFIG_ASR_SERVICE_ENABLE_AGORA is off");
++        err = main_set_asr_unavailable(
++            AI_CREATE_VOICE_READINESS_PROVIDER_ERROR, ESP_ERR_NOT_SUPPORTED);
++#endif
+     } else if (!claw_endpoint_is_configured(endpoint_provider, &(claw_endpoint_config_t) {
+                    .service = CLAW_ENDPOINT_SERVICE_ASR,
+                    .base_url = endpoint,
