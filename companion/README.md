@@ -8,7 +8,7 @@ Open the HTTPS GitHub Pages site in Chrome on Android or a supported desktop Chr
 
 The client checks the device protocol, sends chunked itinerary data, and confirms receipt only on a matching acknowledgement. Cancel, timeout, unsupported-browser and disconnect states preserve local trip data. Standard iPhone Safari cannot use this Web Bluetooth flow. No automatic device access occurs on page load. Live location sharing and voice/audio over BLE are not implemented.
 
-The Companion screen links to the handbook, official firmware tools, Mosaico IDEA development, the MyBot sample, Agora docs/console, and the existing Agora integration. These are external resources, not embedded or automatically configured services. Agora voice still needs a separate internet connection; the BLE client does not supply it. No API secrets are collected in this static site.
+The Companion screen links to the handbook, official firmware tools, Mosaico IDEA development, the MyBot sample, Agora docs/console, and the existing Agora integration. These are external resources, not embedded or automatically configured services. Agora voice uses the companion-api backend and a separate internet connection; the BLE client does not supply it. Provider secrets stay on the server. The private demo access code is entered in Companion and kept only in page memory.
 
 Run client and regression checks with:
 
@@ -82,13 +82,13 @@ Checks cover authorization, queue vs. device receipt, stale acknowledgements, tr
 
 ## Five-screen web experience
 
-Home opens the selected day's next stop. Trip holds the timeline and stop details with optional saved_fact and source text. Live carries the selected stop and displays saved facts; it remains inactive until a server integration exists. Camera supports local single-photo capture, download and retake; Translate is unavailable and uploads nothing. Companion separates BLE status, local save time, device receipts and unavailable Agora voice. Old #device, #talk and #map links remain usable.
+Home opens the selected day's next stop. Trip holds the timeline and stop details with optional saved_fact and source text. Live carries the selected stop into an Agora voice session with Start, Mute, End and a periodically refreshed transcript. Camera supports local single-photo capture, download and retake; Translate sends only the captured image when explicitly requested. Both services remain disabled until their server secrets are configured. Companion separates BLE status, local save time, device receipts and unavailable Agora voice. Old #device, #talk and #map links remain usable.
 
 The service worker caches only the application shell after the first successful visit. Trips and facts remain in localStorage; map tiles and external fonts are not cached. Browser storage may be cleared; export important trips. Bluetooth receipts remain page-session scoped and are never inferred from local saves or internet connectivity.
 
-### Future integration contract (not implemented)
+### Online API integration
 
-Voice create accepts {tripId, stopId, revision}; server returns an expiring session with authenticated Agora access. Session events must drive listening/thinking/speaking/error/ended states; mute and end must act on that session. Responses include text and source. Never embed signing secrets in this static site. Translation accepts one deliberately captured JPEG and returns {originalText, translatedText, sourceLanguage, targetLanguage}. Neither endpoint exists, so no requests are issued.
+See [companion-api setup](../companion-api/README.md) for deployed routes, required secrets, authentication, privacy, limits and real-provider verification. Run all tests with `npm test` from the repository root. Unit tests use provider mocks; an installed API with missing credentials is labelled Setup required, never Connected.
 
 Reverse BLE edits are not supported by wandee-trip-v1. A future negotiated protocol must carry tripId, baseRevision, newRevision and stop patches; accept only matching baseRevision, otherwise ask the user to resolve conflicts without overwriting either plan. Keep send-and-ack until firmware supports that extension. Optional saved_fact (2000 characters) and source (500 characters) travel in itinerary JSON.
 

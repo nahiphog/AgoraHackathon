@@ -1,0 +1,11 @@
+{
+  "dependencies": {
+    "agora-rtc-sdk-ng": "4.24.10",
+    "agora-token": "2.0.7"
+  },
+  "name": "wandee-companion",
+  "private": true,
+  "scripts": {
+    "test": "node --test companion/*.test.mjs companion-api/*.test.mjs"
+  }
+}
