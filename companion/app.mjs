@@ -44,7 +44,7 @@ function renderTalk() { return `<div class="eyebrow">Good company, wherever you 
 function render() {
   $('#main').innerHTML = ({trip:renderTrip,map:renderMap,talk:renderTalk,device:renderDevice})[tab]();
   document.querySelectorAll('.bottom-nav button').forEach(button => { if(button.dataset.tab===tab) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current'); });
-  $('#connection-summary').textContent = !navigator.onLine ? 'You’re offline. Your saved plan is still here.' : status?.online ? 'Companion online · Wi-Fi' : token ? 'Relay linked · waiting for companion' : 'Your plans, ready when you are.';
+  $('#connection-summary').textContent = !navigator.onLine ? 'You’re offline. Your saved plan is still here.' : status?.online ? 'Companion online · Wi-Fi' : token ? 'Relay linked · waiting for companion' : 'Plan less. Explore more.';
 }
 function openDialog(title, fields, onSubmit) {
   $('#dialog-title').textContent = title; $('#editor-form').innerHTML = fields + '<p id="form-error" class="status-text error" role="alert"></p>';
