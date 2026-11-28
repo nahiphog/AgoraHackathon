@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRelay } from './server.mjs';
+import { sampleTrip, validateTrip, syncState } from './model.mjs';
+
+test('phone queue requires device receipt; stale receipt cannot overwrite a new destination', async t=>{
+  const {server}=createRelay({pairingCode:'123456',deviceToken:'test-device-token'});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const request=(path,token,method='GET',data)=>fetch(base+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},...(data?{body:JSON.stringify(data)}:{})});
+  assert.equal((await request('/api/status')).status,401);
+  const bad=await request('/api/pair',null,'POST',{code:'000000'});assert.equal(bad.status,401);
+  const pair=await request('/api/pair',null,'POST',{code:'123456'});const {token}=await pair.json();assert.ok(token);
+  const trip=sampleTrip();
+  assert.equal((await request('/api/trip','test-device-token','PUT',trip)).status,401);
+  assert.equal((await request('/api/trip',token,'PUT',trip)).status,202);
+  const queued=await (await request('/api/status',token)).json();assert.equal(syncState(trip,queued),'queued');assert.equal(queued.online,false);
+  assert.equal((await request('/api/device/ack',token,'POST',{revision:trip.revision})).status,401);
+  const received=await (await request('/api/device/trip','test-device-token')).json();assert.equal(received.trip.destination,'Shanghai');
+  assert.equal((await request('/api/device/ack','test-device-token','POST',{revision:trip.revision})).status,200);
+  const acknowledged=await (await request('/api/status',token)).json();assert.equal(syncState(trip,acknowledged),'synced');assert.equal(acknowledged.online,true);
+  const next={...trip,id:'next-trip',revision:'new-revision',destination:'Kyoto'};
+  assert.equal((await request('/api/trip',token,'PUT',next)).status,202);
+  assert.equal((await request('/api/device/ack','test-device-token','POST',{revision:trip.revision})).status,409);
+  const state=await (await request('/api/status',token)).json();assert.equal(syncState(next,state),'queued');assert.equal(state.ackDestination,'Shanghai');
+  assert.equal((await request('/api/trip',token,'PUT',{...next,destination:'Changed without revision'})).status,409);
+  assert.equal((await request('/api/trip',token,'PUT',{...next,days:0})).status,400);
+  assert.equal((await request('/api/device/trip','test-device-token')).status,200);
+});
+test('invalid dates, coordinates and out-of-range stops are rejected',()=>{
+  const trip=sampleTrip();assert.equal(validateTrip(trip),trip);
+  assert.throws(()=>validateTrip({...trip,startDate:'2026-02-30'}));
+  assert.throws(()=>validateTrip({...trip,days:31}));
+  assert.throws(()=>validateTrip({...trip,stops:[{...trip.stops[0],lat:null,lng:1}]}));
+  assert.throws(()=>validateTrip({...trip,stops:[{...trip.stops[0],lat:91}]}));
+  assert.throws(()=>validateTrip({...trip,stops:[{...trip.stops[0],day:4}]}));
+  assert.throws(()=>validateTrip({...trip,stops:[trip.stops[0],trip.stops[0]]}));
+  assert.equal(validateTrip({...trip,stops:[{...trip.stops[0],lat:null,lng:null}]}).stops.length,1);
+});

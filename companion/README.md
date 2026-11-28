@@ -1,0 +1,57 @@
+# Travel companion frontend
+
+Mobile-first trip planning and Wi-Fi relay, with no build step or dependencies. No mascot artwork is used. MCP, BLE, voice, OCR, and full city-map downloads are outside this version.
+
+## Run
+
+Requires Node.js 22 or later:
+
+```powershell
+node companion/server.mjs
+```
+
+Open `http://localhost:8787` on the computer, or the LAN address printed by the server on an iPhone on the same Wi-Fi. The relay serves the frontend at its root. Allow inbound TCP 8787 on the local private network if your firewall asks. Guest Wi-Fi client isolation can prevent a phone from reaching the laptop; use a network that allows peer access.
+
+The relay prints a six-digit phone pairing code and a separate device token. In the app, select **Connect companion**, enter the relay address and pairing code, and sync the itinerary. The initial Shanghai itinerary is labelled as a sample. Create a new trip or edit it; plans persist in this browser's local storage. Export before replacing a trip if you want a copy. The relay has one active trip and keeps data only in memory; restart it, pair again, and resend the phone's saved trip.
+
+This is a local hackathon relay. LAN HTTP is unencrypted: use only on a trusted demo network. For deployment, put the relay behind HTTPS and add persistent per-user/per-device storage and device provisioning. `ALLOWED_ORIGIN` optionally allows one separately hosted frontend origin. Browser API keys are not needed. Tokens are scoped: a phone cannot acknowledge a device receipt, and a device cannot edit an itinerary. Phone sessions last 12 hours and are retained in session storage; no credentials are committed.
+
+The public assets can also be served at `/companion/` by the existing static site, but that does **not** deploy the relay. A public HTTPS frontend must use an HTTPS relay. A plain private LAN HTTP relay is not reachable from an HTTPS frontend through this setup.
+
+## Maps and location
+
+The Explore screen embeds an OpenStreetMap map for the selected stop's WGS84 coordinates. Stops without coordinates open their place name/address in Apple Maps. Walking directions are provided by Apple Maps, not calculated by this frontend. Map loading requires internet. The app still provides the directions link if the embedded map is unavailable. Sample coordinates are approximate demonstration pins, not verified entrances.
+
+Live phone location requires a secure context: HTTPS on iPhone, or localhost for desktop development. LAN HTTP still supports itinerary sync but cannot provide location on iPhone. Location sharing is opt-in, throttled to once per ten seconds, and stops when the page is hidden. This is not background navigation. The relay expires location fixes after 60 seconds. Mainland China map providers may use different coordinate systems; do not feed GCJ-02 coordinates into the WGS84 pin fields without conversion.
+
+## Firmware contract
+
+All payloads are JSON. Phone requests use `Authorization: Bearer <phone token>`; device requests use `Authorization: Bearer <device token>`.
+
+| Endpoint | Caller | Purpose |
+| --- | --- | --- |
+| `POST /api/pair` with `{ "code": "123456" }` | Phone | Returns `{ "token": "..." }`. Code is printed by relay. |
+| `PUT /api/trip` with the trip object | Phone | Returns HTTP 202 `{ "status": "queued", "revision": "..." }`. This is not device receipt. |
+| `GET /api/status` | Phone | Returns `online`, `deviceName`, `queuedRevision`, `ackRevision`, `ackDestination`, `ackAt`, `lastSeen`. |
+| `PUT /api/location` with `{ "lat": 31.24, "lng": 121.49, "accuracy": 20, "timestamp": 1795824000000 }` | Phone | Latest location in WGS84; timestamp must be current Unix milliseconds. |
+| `GET /api/device/trip` | Device | Poll every 3–5 seconds. Returns `{ "trip": {...} or null, "location": {...} or null }`. Optional `X-Device-Name` header identifies hardware. |
+| `POST /api/device/ack` with `{ "revision": "..." }` | Device | Acknowledge only after validating and storing the new trip. Returns 409 if superseded. |
+
+Trip fields: `id`, `revision` (new unique identifier on every edit), `destination`, `country`, `startDate` (`YYYY-MM-DD`), `days` (1–30), `sample` (boolean), `stops` (up to 150). Stop fields: `id`, `day`, `time` (`HH:mm`), `name`, `address`, `category`, `notes`, `lat`, `lng` (both null or both finite), `done`. Categories are in `model.mjs`. Downloaded content is itinerary data and pins, not map tiles or navigation instructions. Replace the device's one active trip atomically only after successful validation/storage, then acknowledge that revision. Reject stale receipts. Device is considered offline after 15 seconds without polling.
+
+## Test without hardware
+
+In another terminal, set the device credential printed by the relay (do not put it in source):
+
+```powershell
+$env:DEVICE_TOKEN = '<device token from server terminal>'
+node companion/device-simulator.mjs
+```
+
+The interface explicitly identifies it as **Demo simulator (not hardware)**. The simulator tests transport and acknowledgements only. It does not establish ESP-Mosaico firmware compatibility.
+
+```powershell
+node --test companion/relay.test.mjs
+```
+
+Checks cover authorization, queue vs. device receipt, stale acknowledgements, trip validation, and one-destination replacement.
