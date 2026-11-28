@@ -8,17 +8,6 @@ const travelQuestions = [
   { title: 'What would make this especially valuable to the traveller?', hint: 'Multilingual conversation, step-free routes, avoiding stairs, low-connectivity operation, or learning about places without repeatedly using a phone?', placeholder: 'The most important benefit is…' }
 ];
 
-function travelResponseUrl(answers, participant) {
-  if (!['Arthur', 'Jun Siang', 'Javier', 'Goh'].includes(participant)) throw new Error('Select your name.');
-  if (!Array.isArray(answers) || answers.length !== travelQuestions.length || answers.some(answer => typeof answer !== 'string')) throw new Error('Provide seven answer fields.');
-  if (!answers.some(answer => answer.trim())) throw new Error('Answer at least one question.');
-  const body = '## Submitted by\n\n' + participant + '\n\n' + travelQuestions.map((question, index) => '## ' + (index + 1) + '. ' + question.title + '\n\n' + (answers[index].trim() || 'Not answered yet.')).join('\n\n') + '\n\n---\nTravel companion discussion: https://nahiphog.github.io/AgoraHackathon/#travel\nPlease edit this response if your answers change.';
-  const url = new URL('https://github.com/nahiphog/AgoraHackathon/issues/new');
-  url.searchParams.set('title', '[Travel companion] ' + participant + ' — My answers');
-  url.searchParams.set('body', body);
-  return url.href;
-}
-
 if (typeof document !== 'undefined') {
   const form = document.querySelector('#travel-form');
   const fields = document.querySelector('#travel-questions');
@@ -29,14 +18,13 @@ if (typeof document !== 'undefined') {
     const answer = document.createElement('textarea'); answer.id = label.htmlFor; answer.name = 'answer-' + index; answer.rows = 3; answer.maxLength = 400; answer.placeholder = question.placeholder; answer.setAttribute('aria-describedby', hint.id);
     group.append(label, hint, answer); fields.append(group);
   });
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const data = new FormData(form);
     const answers = travelQuestions.map((_, index) => data.get('answer-' + index) || '');
     const message = document.querySelector('#travel-feedback');
-    if (!answers.some(answer => answer.trim())) { message.textContent = 'Please answer at least one question before continuing.'; return; }
-    message.textContent = '';
-    location.assign(travelResponseUrl(answers, data.get('participant')));
+    await copyAnswers(formatAnswers('Travel companion / Team discussion',data.get('participant') || '',travelQuestions.map((q,i)=>[q.title,answers[i]])),message,document.querySelector('#travel-copy-text'));
   });
 }
-if (typeof module !== 'undefined') module.exports = { travelQuestions, travelResponseUrl };
+if (typeof module !== 'undefined') module.exports = { travelQuestions };
+

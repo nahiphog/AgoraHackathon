@@ -9,10 +9,11 @@
   <link rel="stylesheet" href="styles.css?v=4">
   <script src="ideas.js" defer></script>
   <script src="poll.js?v=3" defer></script>
-  <script src="travel.js?v=2" defer></script>
+  <script src="clipboard.js?v=1" defer></script>
+  <script src="travel.js?v=4" defer></script>
 </head>
 <body>
-  <header class="masthead"><a class="brand" href="#">PHYSICAL AI <span>/ IDEA BOARD</span></a><a href="#travel">Travel idea</a><a href="#brief">Event brief</a><a href="https://github.com/nahiphog/AgoraHackathon">GitHub</a></header>
+  <header class="masthead"><a class="brand" href="#">PHYSICAL AI <span>/ IDEA BOARD</span></a><a href="kinetism.html">Kinetism</a><a href="#travel">Travel idea</a><a href="#brief">Event brief</a><a href="https://github.com/nahiphog/AgoraHackathon">GitHub</a></header>
   <main>
     <section class="hero" aria-labelledby="page-title">
       <div class="hero-copy"><p class="eyebrow">MALAYSIA · 28 NOVEMBER 2026 · TEAM DISCUSSION</p><h1 id="page-title">One day.<br>Something <em>real.</em></h1><p class="intro">Thirty ways to bring conversation into the physical world. Find a problem worth solving, then pick a demo we can actually deliver.</p><a class="primary" href="#ideas">Explore the ideas</a></div>
@@ -28,10 +29,10 @@
         <p>Initial suggestion: landmark discovery as the centrepiece, with ETA as a supporting feature. These are starting points for discussion, not a team decision.</p>
       </details>
       <h3>Help shape the idea</h3><p>Answer as many questions as you can. Short answers are welcome (up to 400 characters each). Starting suggestions are provided as prompts, not preselected answers.</p>
-      <form id="travel-form"><label for="travel-name"><strong>Your name</strong></label><select id="travel-name" name="participant" required><option value="" disabled selected>Select your name</option><option>Arthur</option><option>Jun Siang</option><option>Javier</option><option>Goh</option></select><div id="travel-questions"></div><p id="travel-feedback" role="alert"></p>
-        <p class="poll-hint">Responses are public and linked to your GitHub account. Continue to GitHub, sign in if needed, review your answers, then click <strong>Create</strong> to submit. Answers are not saved until you submit on GitHub; edit your existing response if they change.</p>
-        <div class="poll-actions"><button class="primary" type="submit">Continue to GitHub with my answers</button><a href="https://github.com/nahiphog/AgoraHackathon/issues?q=is%3Aissue%20in%3Atitle%20%22%5BTravel%20companion%5D%22">View teammate answers</a><a href="#travel">Link to these questions</a></div>
-      </form><noscript><p>Enable JavaScript to answer the seven questions, or read them in the <a href="https://github.com/nahiphog/AgoraHackathon/blob/main/TRAVEL.md">travel discussion document</a>.</p></noscript>
+      <form id="travel-form"><label for="travel-name"><strong>Your name (optional)</strong></label><select id="travel-name" name="participant"><option value="" disabled selected>Select your name</option><option>Arthur</option><option>Jun Siang</option><option>Javier</option><option>Goh</option></select><div id="travel-questions"></div><p id="travel-feedback" role="alert"></p>
+        <p class="poll-hint">Your answers stay in this page and are not submitted or saved. Copy all questions and answers when ready, then paste them into your team chat. Copy before leaving or refreshing this page.</p>
+        <div class="poll-actions"><button class="primary" type="submit">Copy all questions &amp; answers</button><a href="#travel">Link to these questions</a></div><textarea id="travel-copy-text" rows="12" readonly hidden aria-label="All travel questions and answers for manual copying"></textarea>
+      </form><noscript><p>Enable JavaScript to answer and copy the seven questions, or read them in the <a href="https://github.com/nahiphog/AgoraHackathon/blob/main/TRAVEL.md">travel discussion document</a>.</p></noscript>
     </section>
     <section id="poll" class="poll" aria-labelledby="poll-title">
       <p class="eyebrow">TEAM IDEA POLL</p><h2 id="poll-title">Which idea do you want to build?</h2>
@@ -56,3 +57,4 @@
   </main><footer><p>Independent team brainstorm · Not an official event website.</p><p>Concepts are proposals, not claims of commercial novelty or verified device capabilities. Event details are from the participant handbook; linked technical resources have not been independently reviewed.</p><a href="https://github.com/nahiphog/AgoraHackathon/blob/main/IDEAS.md">Read the text version</a></footer>
 </body>
 </html>
+
